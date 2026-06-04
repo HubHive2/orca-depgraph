@@ -1,0 +1,4234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Orca — dependency graph diff</title>
+<script src="https://unpkg.com/vis-network@9.1.9/standalone/umd/vis-network.min.js"
+        onerror="window.__visFailed=true"></script>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #161a22;
+    --border: #262c38;
+    --fg: #e6e8ec;
+    --muted: #8a93a6;
+    --added: #34d399;
+    --removed: #ef4444;
+    --modified: #fbbf24;
+    --unchanged: #4b5563;
+    --accent: #60a5fa;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--fg);
+    font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+  body { display: flex; flex-direction: column; }
+  header {
+    flex: 0 0 auto;
+    background: var(--panel); border-bottom: 1px solid var(--border);
+    padding: 10px 14px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+  }
+  header h1 { font-size: 14px; font-weight: 600; margin: 0; }
+  header .meta { color: var(--muted); font-size: 12px; }
+  header select, header input[type="text"] {
+    background: #0b0d12; color: var(--fg); border: 1px solid var(--border);
+    border-radius: 6px; padding: 5px 8px; font: inherit;
+  }
+  header label { color: var(--muted); margin-right: 4px; }
+  .chips { display: flex; gap: 6px; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 999px;
+    border: 1px solid var(--border); background: #0b0d12;
+    cursor: pointer; user-select: none; font-size: 12px;
+  }
+  .chip.active { background: #1e2533; border-color: var(--accent); }
+  .chip.warn.active { background: #2a1a1a; border-color: var(--removed); color: #fecaca; }
+  .swatch { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
+  .swatch.added    { background: var(--added); }
+  .swatch.removed  { background: var(--removed); }
+  .swatch.modified { background: var(--modified); }
+  .swatch.unchanged{ background: var(--unchanged); }
+  #counts { color: var(--muted); font-size: 12px; }
+  #livebadge { font-size: 11px; font-family: ui-monospace,monospace; padding: 3px 8px;
+    border-radius: 999px; border: 1px solid var(--border); }
+  #livebadge.live { color: #34d399; border-color: #14532d; background: rgba(52,211,153,0.08); }
+  #livebadge.static { color: #8a93a6; }
+  #livebadge.building { color: #fbbf24; border-color: #78350f; }
+  @keyframes live-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.45; } }
+  #livebadge.live::before { content: "●"; margin-right: 4px; animation: live-pulse 1.5s ease-in-out infinite; }
+  #livebadge.static::before { content: "○"; margin-right: 4px; }
+  #livebadge.building::before { content: "◐"; margin-right: 4px; }
+  #buildstamp { color: #4b5563; font-size: 11px; margin-left: auto; font-family: ui-monospace,monospace; }
+  #graph { flex: 1 1 auto; min-height: 0; width: 100%; background: #0b0d12; position: relative; }
+  #sidepanel {
+    position: absolute; right: 12px; top: 70px; width: 640px; max-height: 85vh;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+    padding: 12px; overflow: auto; display: none; box-shadow: 0 6px 30px rgba(0,0,0,0.4);
+    /* Above #bubbles-layer (z-index 50) so graph comment bubbles sit behind
+       the review panel rather than overlaying it. */
+    z-index: 60;
+  }
+  #sidepanel .diff {
+    margin-top: 10px; border: 1px solid var(--border); border-radius: 6px;
+    overflow-x: auto; max-height: 60vh; background: #0b0d12;
+  }
+  #sidepanel .diff pre {
+    margin: 0; padding: 0; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+    line-height: 1.45;
+  }
+  #sidepanel .diff .ln { display: block; padding: 0 8px; white-space: pre; }
+  /* Brief highlight when we scroll to a target from the all-comments
+     popover — wears off after the .scroll-flash class is removed. */
+  .scroll-flash {
+    animation: scroll-flash-kf 1.5s ease-out;
+    box-shadow: 0 0 0 2px var(--accent);
+    border-radius: 3px;
+  }
+  @keyframes scroll-flash-kf {
+    0%   { background: rgba(96, 165, 250, 0.45); }
+    100% { background: transparent; }
+  }
+  #sidepanel .diff .ln.add  { background: rgba(52, 211, 153, 0.15); color: #d1fae5; }
+  #sidepanel .diff .ln.del  { background: rgba(239, 68, 68, 0.15);  color: #fecaca; }
+  #sidepanel .diff .ln.hunk { background: #1e293b; color: #94a3b8; padding: 2px 8px; }
+  #sidepanel .diff .ln.meta { color: #64748b; }
+  #sidepanel .filelist { margin-top: 8px; }
+  #sidepanel .filelist a {
+    display: flex; align-items: center; gap: 6px;
+    padding: 4px 6px; border-radius: 4px; cursor: pointer;
+    font: 12px ui-monospace, monospace; color: var(--fg);
+    text-decoration: none; word-break: break-all;
+  }
+  #sidepanel .filelist a:hover { background: #0b0d12; }
+  #sidepanel .back { display: inline-block; cursor: pointer; color: var(--accent);
+    font-size: 12px; margin-bottom: 6px; }
+  #sidepanel.show { display: block; }
+  #sidepanel h2 { font-size: 13px; margin: 0 0 6px 0; word-break: break-all; }
+  #sidepanel .row { display: flex; justify-content: space-between; padding: 3px 0;
+    border-bottom: 1px solid var(--border); font-size: 12px; }
+  #sidepanel .row:last-child { border-bottom: 0; }
+  #sidepanel .close { float: right; cursor: pointer; color: var(--muted); }
+  #sidepanel ul { padding-left: 18px; margin: 4px 0; }
+  #sidepanel li { font-size: 12px; word-break: break-all; }
+  #legend {
+    position: absolute; left: 12px; bottom: 12px; max-width: 240px; max-height: 50vh;
+    background: rgba(22, 26, 34, 0.92); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 10px; overflow: auto; backdrop-filter: blur(4px);
+    /* Below #sidepanel (z-index 60) so the feature/layer legend sits behind
+       the review panel rather than overlaying it. */
+    z-index: 40;
+  }
+  #legend h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px;
+    margin: 0 0 6px 0; color: var(--muted); font-weight: 600; }
+  #legend .row { display: flex; align-items: center; gap: 6px; padding: 2px 6px; font-size: 12px;
+    border-radius: 4px; border: 1px solid transparent; }
+  #legend .row[data-color] { cursor: pointer; }
+  #legend .row[data-color]:hover { background: rgba(96,165,250,0.10); }
+  #legend .row.selected { background: rgba(96,165,250,0.20); border-color: #1e3a5f; }
+  #legend .ring { width: 12px; height: 12px; border-radius: 50%;
+    border: 3px solid #fff; box-sizing: border-box; background: transparent; flex: 0 0 auto; }
+  #groups-popover {
+    position: absolute; right: 12px; top: 62px; width: 280px; max-height: 60vh;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px 12px; overflow: auto; display: none;
+    box-shadow: 0 6px 30px rgba(0,0,0,0.5); z-index: 10;
+  }
+  #groups-popover.show { display: block; }
+  #groups-popover h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px;
+    margin: 0 0 8px 0; color: var(--muted); font-weight: 600; }
+  #groups-popover .empty { color: var(--muted); font-size: 12px; }
+  #groups-popover .grow { color: var(--muted); font-size: 11px; margin-top: 8px;
+    border-top: 1px solid var(--border); padding-top: 6px; line-height: 1.45; }
+  #groups-popover .grouprow { display: flex; align-items: center; gap: 8px;
+    padding: 4px 6px; font-size: 12px; border-radius: 4px; cursor: pointer;
+    border: 1px solid transparent; }
+  #groups-popover .grouprow:hover { background: #0b0d12; }
+  #groups-popover .grouprow.collapsed { background: rgba(96,165,250,0.10); border-color: #1e3a5f; }
+  #groups-popover .grouprow .gc-swatch {
+    width: 12px; height: 12px; border-radius: 3px; flex: 0 0 auto;
+  }
+  #groups-popover .grouprow .gc-name { flex: 1 1 auto; word-break: break-word; }
+  #groups-popover .grouprow .gc-sub { color: var(--muted); font-size: 11px; }
+  #groups-popover .grouprow .gc-count { color: var(--muted); font-size: 11px; }
+  #groups-popover .grouprow .gc-toggle {
+    color: var(--accent); font-family: ui-monospace, monospace; font-size: 11px;
+    padding: 1px 6px; border: 1px solid var(--border); border-radius: 4px;
+  }
+
+  /* ===== Review (PR comments) UI ===== */
+  #pr-badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 10px; border-radius: 999px;
+    background: rgba(96,165,250,0.12); border: 1px solid #1e3a5f;
+    color: var(--accent); font-size: 12px;
+    max-width: 320px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  #pr-badge .pr-num { font-family: ui-monospace, monospace; }
+  #pr-badge a { color: inherit; text-decoration: none; }
+  #pr-badge .pr-state { font-size: 10px; padding: 1px 5px; border-radius: 8px;
+    background: rgba(96,165,250,0.18); }
+  #pr-badge.hidden { display: none; }
+  #review-chip { display: inline-flex; align-items: center; gap: 5px; }
+  #review-chip.hidden { display: none; }
+  #dirty-toggle.hidden { display: none; }
+  #review-chip .count {
+    background: var(--accent); color: #0f1115;
+    border-radius: 999px; padding: 1px 6px; font-size: 10px; font-weight: 600;
+    min-width: 16px; text-align: center;
+  }
+
+  /* Sticky-note bubbles tethered to graph nodes */
+  #bubbles-layer {
+    position: absolute; left: 0; top: 0; width: 100%; height: 100%;
+    pointer-events: none; overflow: hidden;
+    /* vis-network appends its canvas after #bubbles-layer in the DOM, so
+       without an explicit z-index the canvas paints on top and hides the
+       sticky notes. Bump well above any wrapper vis-network might emit. */
+    z-index: 50;
+  }
+  .bubble {
+    position: absolute; pointer-events: auto;
+    max-width: 260px; min-width: 100px;
+    background: #fef3c7; color: #1f2937;
+    border: 1px solid #ca8a04; border-radius: 6px;
+    padding: 6px 8px; font-size: 11px; line-height: 1.3;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.45);
+    transform: translate(-50%, -100%);
+    cursor: pointer;
+    transition: transform 60ms ease-out;
+  }
+  .bubble::after {
+    content: ""; position: absolute; left: 50%; bottom: -7px;
+    transform: translateX(-50%);
+    border-left: 6px solid transparent; border-right: 6px solid transparent;
+    border-top: 7px solid #ca8a04;
+  }
+  .bubble:hover { transform: translate(-50%, -103%); }
+  .bubble .bubble-author { font-weight: 600; font-size: 10px; margin-bottom: 2px;
+    color: #78350f; }
+  .bubble .bubble-text {
+    overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+    word-break: break-word;
+  }
+  .bubble .bubble-more {
+    margin-top: 3px; font-size: 10px; color: #78350f; font-weight: 500;
+  }
+  .bubble.resolved { background: #d1d5db; border-color: #6b7280; opacity: 0.7; }
+  .bubble.resolved::after { border-top-color: #6b7280; }
+  .bubble.outdated { background: #fed7aa; border-color: #c2410c; }
+  .bubble.outdated::after { border-top-color: #c2410c; }
+
+  /* Inline diff comments */
+  #sidepanel .diff .ln.has-anchor { position: relative; cursor: pointer; }
+  #sidepanel .diff .ln.has-anchor:hover { box-shadow: inset 3px 0 0 var(--accent); }
+  #sidepanel .diff .ln.has-anchor:hover::before {
+    content: "💬"; position: absolute; left: -2px; top: 0;
+    font-size: 10px; pointer-events: none;
+  }
+  .inline-comment-block {
+    margin: 4px 0; padding: 8px 10px;
+    border-left: 3px solid var(--accent);
+    background: #1a1f2c;
+    border-radius: 0 6px 6px 0;
+    font: 12px -apple-system, "Segoe UI", sans-serif;
+    line-height: 1.4;
+  }
+  .inline-comment-block .ic-header {
+    display: flex; align-items: center; gap: 6px; margin-bottom: 4px;
+  }
+  .inline-comment-block .ic-avatar {
+    width: 16px; height: 16px; border-radius: 50%; flex: 0 0 auto;
+  }
+  .inline-comment-block .ic-author { font-weight: 600; }
+  .inline-comment-block .ic-meta { color: var(--muted); font-size: 11px; }
+  .inline-comment-block .ic-body { color: var(--fg); white-space: pre-wrap; word-break: break-word; }
+  .inline-comment-block .ic-reply {
+    margin-top: 6px; margin-left: 16px;
+    padding-left: 8px; border-left: 2px solid var(--border);
+  }
+  .inline-comment-block .ic-actions {
+    margin-top: 4px; display: flex; gap: 8px; font-size: 11px;
+  }
+  .inline-comment-block .ic-actions a {
+    color: var(--accent); cursor: pointer; text-decoration: none;
+  }
+  .inline-comment-block .ic-actions a:hover { text-decoration: underline; }
+  .inline-comment-block.outdated { border-left-color: var(--modified); }
+  .inline-comment-block.outdated .ic-meta::after {
+    content: " · outdated"; color: var(--modified); font-weight: 600;
+  }
+  .inline-comment-block.resolved { opacity: 0.6; }
+  .inline-comment-block.resolved .ic-meta::after {
+    content: " · resolved"; color: var(--unchanged); font-weight: 600;
+  }
+  .inline-comment-block .ic-claude-row {
+    margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--border);
+    display: flex; justify-content: flex-end;
+  }
+  .ic-claude-btn {
+    padding: 4px 10px; font-size: 11px; font-weight: 600;
+    background: transparent; color: var(--accent);
+    border: 1px solid var(--accent); border-radius: 4px;
+    cursor: pointer;
+  }
+  .ic-claude-btn:hover { background: var(--accent); color: #0f1115; }
+  .ic-claude-btn[disabled] { opacity: 0.5; cursor: not-allowed; }
+  #allcomments-popover .ac-claude-row {
+    display: flex; justify-content: flex-end;
+    margin-bottom: 8px;
+  }
+
+  /* Composer */
+  .composer {
+    margin: 6px 0; padding: 8px;
+    background: #11151c; border: 1px solid var(--border); border-radius: 6px;
+  }
+  .composer textarea {
+    width: 100%; min-height: 64px; resize: vertical;
+    background: #0b0d12; color: var(--fg);
+    border: 1px solid var(--border); border-radius: 4px;
+    padding: 6px 8px; font: 12px -apple-system, "Segoe UI", sans-serif;
+    box-sizing: border-box;
+  }
+  .composer .composer-actions {
+    margin-top: 6px; display: flex; gap: 6px; justify-content: flex-end;
+  }
+  .composer button {
+    padding: 4px 12px; font-size: 12px;
+    background: var(--accent); color: #0f1115; border: 0; border-radius: 4px;
+    cursor: pointer; font-weight: 600;
+  }
+  .composer button.secondary {
+    background: transparent; color: var(--fg); border: 1px solid var(--border);
+    font-weight: normal;
+  }
+  .composer button[disabled] { opacity: 0.5; cursor: not-allowed; }
+
+  /* All Comments view */
+  #allcomments-popover {
+    position: absolute; right: 12px; top: 62px;
+    width: 420px; max-height: 75vh;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px 12px; overflow: auto; display: none;
+    box-shadow: 0 6px 30px rgba(0,0,0,0.5); z-index: 11;
+  }
+  #allcomments-popover.show { display: block; }
+  #allcomments-popover h3 { font-size: 11px; text-transform: uppercase;
+    letter-spacing: 0.5px; margin: 0 0 8px 0; color: var(--muted); font-weight: 600; }
+  #allcomments-popover .ac-item {
+    border: 1px solid var(--border); border-radius: 6px;
+    padding: 8px; margin-bottom: 6px; cursor: pointer;
+    background: #11151c;
+  }
+  #allcomments-popover .ac-item:hover { background: #1a1f2c; border-color: var(--accent); }
+  #allcomments-popover .ac-anchor {
+    font: 11px ui-monospace, monospace; color: var(--muted); margin-bottom: 4px;
+    word-break: break-all;
+  }
+  #allcomments-popover .ac-author { font-weight: 600; font-size: 11px; }
+  #allcomments-popover .ac-body {
+    font-size: 12px; margin-top: 3px; color: var(--fg);
+    overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  #allcomments-popover .ac-empty { color: var(--muted); font-size: 12px; }
+
+  /* Comments tab inside side panel */
+  #sidepanel .comments-tab {
+    margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border);
+  }
+  #sidepanel .comments-tab h3 {
+    font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px;
+    margin: 0 0 6px 0; color: var(--muted); font-weight: 600;
+  }
+  #sidepanel .add-comment-btn {
+    display: inline-block; padding: 3px 10px; border-radius: 4px;
+    background: var(--accent); color: #0f1115; cursor: pointer; font-size: 11px;
+    font-weight: 600;
+  }
+</style>
+</head>
+<body>
+<div id="status" style="position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+     background:#0f1115;color:#e6e8ec;z-index:9999;font:13px ui-monospace,monospace;padding:20px;text-align:left;gap:6px;">
+  <div style="font-size:14px;font-weight:600;margin-bottom:8px;color:#60a5fa;">Loading dependency graph</div>
+  <div id="status-steps" style="min-width:380px;"></div>
+</div>
+<script>window.__BUNDLE__ = __ORCA_DATA__;</script>
+<header>
+  <h1>Dependency graph</h1>
+  <span class="meta" id="refmeta">…</span>
+  <label>Subtree</label>
+  <select id="subtree"></select>
+  <label>Granularity</label>
+  <select id="granularity">
+    <option value="package">package</option>
+    <option value="file" selected>file</option>
+    <option value="flow">flow (UI ⇄ routes ⇄ storage)</option>
+  </select>
+  <input type="text" id="search" placeholder="filter by id (substring)…" style="min-width: 220px;" />
+  <div class="chips" id="filters">
+    <span class="chip active" data-status="added"><span class="swatch added"></span>added</span>
+    <span class="chip active" data-status="removed"><span class="swatch removed"></span>removed</span>
+    <span class="chip active" data-status="modified"><span class="swatch modified"></span>modified</span>
+    <span class="chip" data-status="unchanged"><span class="swatch unchanged"></span>unchanged</span>
+  </div>
+  <span id="tests-toggle" class="chip" title="Show test files (_test.go, .test.ts, .spec.tsx, _test.dart, anything under __tests__/ or /test/).">🧪 tests</span>
+  <span id="dirty-toggle" class="chip active hidden" title="Show files with uncommitted local edits (orange dashed ring). Toggle off to hide dirty files from the graph.">◌ dirty</span>
+  <span id="violations-toggle" class="chip warn" title="Highlight edges from shared/non-feature nodes into a feature — shared code shouldn't depend on feature internals.">⚠ violations</span>
+  <span id="flow-toggle" class="chip" title="Animate moving dots along edges in the direction of the dependency (importer → imported).">↝ flow</span>
+  <span id="heatmap-toggle" class="chip" title="Recolor every node by how many test files import it. Cool = lightly/never tested, hot = heavily tested.">🔥 tested</span>
+  <span id="groups-toggle" class="chip" title="Collapse a structural group (e.g. app, shared, services) into a single mega-node so the rest of the graph reads more clearly. Configured per-subtree via `groups` in orca.config.json.">🧱 groups</span>
+  <span id="review-chip" class="chip hidden" title="Show all comments on this PR.">💬 all comments <span class="count">0</span></span>
+  <span id="bubbles-toggle" class="chip active hidden" title="Show sticky-note comment bubbles attached to commented nodes on the graph.">📌 bubbles</span>
+  <span id="pr-badge" class="hidden" title="The pull request you are reviewing."></span>
+  <span id="counts"></span>
+  <span id="livebadge" class="static" title="Connect a dev server (make orca-live) for live updates.">static</span>
+  <span id="buildstamp" title="when this HTML was built">build __BUILD_STAMP__</span>
+</header>
+<div id="graph">
+  <div id="bubbles-layer"></div>
+</div>
+<div id="sidepanel"></div>
+<div id="legend"></div>
+<div id="groups-popover"></div>
+<div id="allcomments-popover"></div>
+
+<script>
+console.log("[orca] viewer script start — build __BUILD_STAMP__ — has focusGraphNode + bubble diagnostics");
+const COLOR = {
+  added:     "#34d399",
+  removed:   "#ef4444",
+  modified:  "#fbbf24",
+  unchanged: "#4b5563",
+};
+
+// Hand-picked palette of hues that don't clash with status fills (green/red/amber/slate).
+const FEATURE_PALETTE = [
+  "#60a5fa", "#a78bfa", "#f472b6", "#22d3ee", "#fb923c",
+  "#8b5cf6", "#06b6d4", "#ec4899", "#14b8a6", "#6366f1",
+  "#d946ef", "#f97316", "#0ea5e9", "#c084fc", "#f43f5e",
+];
+
+let featureColorMap = {};
+function resetFeatureColors() { featureColorMap = {}; }
+function colorForFeature(name) {
+  if (!name) return null;
+  if (!(name in featureColorMap)) {
+    const i = Object.keys(featureColorMap).length;
+    featureColorMap[name] = FEATURE_PALETTE[i % FEATURE_PALETTE.length];
+  }
+  return featureColorMap[name];
+}
+
+// Seed the feature → colour map from the full dataset in alphabetical order
+// so each feature gets a stable hue regardless of which filters are active.
+// Without this, encounter order during a render decides palette indices —
+// computeSingleLayout walks features alphabetically over the *visible* nodes,
+// the colour-filter pass walks them in raw dataset order — so the hex behind
+// a legend swatch could drift between renders and a colour click would match
+// the wrong feature (and most survivors collapse to the white/shared set).
+function assignFeatureColors(dataset) {
+  const seen = new Set();
+  for (const n of dataset.nodes) {
+    if (n._isMega) continue;
+    const f = featureOf(n.id);
+    if (f) seen.add(f);
+  }
+  for (const f of [...seen].sort()) colorForFeature(f);
+}
+
+// Layer palette is intentionally different from the feature palette: high-
+// contrast solids that read at the border-width scale (~3px). Used to
+// signal which architectural layer a file in a feature cluster came from
+// — domain vs services vs routes vs storage, etc.
+const LAYER_PALETTE = [
+  "#22d3ee", // cyan
+  "#fbbf24", // amber
+  "#34d399", // green
+  "#f472b6", // pink
+  "#a78bfa", // violet
+  "#fb923c", // orange
+  "#60a5fa", // blue
+  "#f87171", // red
+  "#84cc16", // lime
+];
+const layerColorMap = {};
+function colorForLayer(name) {
+  if (!name) return null;
+  if (!(name in layerColorMap)) {
+    const i = Object.keys(layerColorMap).length;
+    layerColorMap[name] = LAYER_PALETTE[i % LAYER_PALETTE.length];
+  }
+  return layerColorMap[name];
+}
+
+// Strip a merged "<subtree>::" prefix and the configured stripPrefixes from
+// a node id. Returns { subtreePrefix, subtree, body, subtreeRelative }.
+// `body` has stripPrefixes applied (used by the legacy features.pattern
+// matcher); `subtreeRelative` does NOT (used by featureRoots whose paths
+// are subtree-relative). `subtreePrefix` is empty in single-subtree mode,
+// otherwise "<subtree>:" for namespacing feature keys across subtrees.
+function stripIdForMatching(nodeId) {
+  let s = nodeId;
+  let subtreePrefix = "";
+  let subtree = null;
+  const colon = s.indexOf("::");
+  if (colon >= 0) {
+    subtree = s.slice(0, colon);
+    subtreePrefix = subtree + ":";
+    s = s.slice(colon + 2);
+  }
+  // Synthetic mega-node ids: "__group::<subtree>::<group>". Match the part
+  // after the second "::" so groupForId can still classify them.
+  if (s.startsWith("__group::")) {
+    const rest = s.slice("__group::".length);
+    const c = rest.indexOf("::");
+    if (c >= 0) {
+      if (!subtree) { subtree = rest.slice(0, c); subtreePrefix = subtree + ":"; }
+      s = rest.slice(c + 2);
+    }
+  }
+  const subtreeRelative = s;
+  const features = window.__BUNDLE__ && window.__BUNDLE__.features;
+  const prefixes = (features && features.stripPrefixes) || ["server/", "src/"];
+  for (const p of prefixes) if (s.startsWith(p)) s = s.slice(p.length);
+  return { subtreePrefix, subtree, body: s, subtreeRelative };
+}
+
+// Resolve `features.pattern` (string | string[]) into a cached array of
+// compiled regexes, evaluated in order.
+function featurePatterns() {
+  if (window.__featureRes) return window.__featureRes;
+  const features = window.__BUNDLE__ && window.__BUNDLE__.features;
+  const raw = (features && features.pattern) ?? "^(?:features|domain)\\/([^\\/]+)\\/";
+  const patterns = Array.isArray(raw) ? raw : [raw];
+  const compiled = [];
+  for (const p of patterns) {
+    try { compiled.push(new RegExp(p)); }
+    catch (err) { console.warn("[orca] bad features.pattern:", p, err); }
+  }
+  window.__featureRes = compiled;
+  return compiled;
+}
+
+// Resolve `features.explicit` into a cached array of {name, regexes[]}.
+// Used for features whose files are scattered across folders with no naming
+// convention — neither featureRoots nor `features.pattern` can recover the
+// feature key for those, so the user enumerates them in the config.
+function explicitFeatures() {
+  if (window.__featureExplicit) return window.__featureExplicit;
+  const features = window.__BUNDLE__ && window.__BUNDLE__.features;
+  const list = (features && features.explicit) || [];
+  const out = [];
+  for (const ent of list) {
+    if (!ent || !ent.name || !Array.isArray(ent.patterns)) continue;
+    const regexes = [];
+    for (const p of ent.patterns) {
+      try { regexes.push(new RegExp(p)); }
+      catch (err) { console.warn("[orca] bad features.explicit pattern for", ent.name, p, err); }
+    }
+    if (regexes.length > 0) out.push({ name: ent.name, regexes });
+  }
+  window.__featureExplicit = out;
+  return out;
+}
+
+// Look up featureRoots for a given subtree, compiling and caching the
+// filenamePattern regex on each entry the first time it's used. In single-
+// subtree mode falls back to state.subtree.
+function featureRootsFor(subtree) {
+  const all = window.__BUNDLE__ && window.__BUNDLE__.subtreeFeatureRoots;
+  if (!all) return [];
+  const key = subtree || (state && state.subtree && state.subtree !== "all" ? state.subtree : null);
+  if (!key) return [];
+  const roots = all[key];
+  if (!roots) return [];
+  for (const r of roots) {
+    if (r.filenamePattern && r.__re === undefined) {
+      try { r.__re = new RegExp(r.filenamePattern); }
+      catch (_) { r.__re = null; }
+    }
+  }
+  return roots;
+}
+
+function basename(p) {
+  const i = p.lastIndexOf("/");
+  return i >= 0 ? p.slice(i + 1) : p;
+}
+
+// Match a subtree-relative path against one feature root. Returns
+// { feature, layer } on hit, null otherwise.
+function matchFeatureRoot(root, subtreeRelative) {
+  const rootPath = root.path.endsWith("/") ? root.path : root.path + "/";
+  if (!subtreeRelative.startsWith(rootPath)) return null;
+  const rel = subtreeRelative.slice(rootPath.length);
+  if (root.style === "feature-first") {
+    const slash = rel.indexOf("/");
+    if (slash < 0) return null;
+    return {
+      feature: rel.slice(0, slash),
+      layer: root.layer || basename(root.path),
+    };
+  }
+  if (root.style === "elemental") {
+    if (!root.__re) return null;
+    const m = rel.match(root.__re);
+    if (!m || !m[1]) return null;
+    return {
+      feature: m[1],
+      layer: root.layer || basename(root.path),
+    };
+  }
+  return null;
+}
+
+// Resolve { feature, layer } for one node id. Precedence:
+//   1. featureRoots (per-subtree, path-based)            — wins, has layer
+//   2. features.explicit (global, hand-curated patterns) — wins, no layer
+//   3. features.pattern (global capture-group regex)     — fallback, no layer
+// Explicit features come AFTER featureRoots so a `featureRoot` with a layer
+// keeps its border colour, but BEFORE the legacy regex so a hand-curated
+// declaration overrides the bucket-everything-by-top-dir catch-all.
+function resolveFeatureAndLayer(nodeId) {
+  const { subtreePrefix, subtree, body, subtreeRelative } = stripIdForMatching(nodeId);
+  for (const r of featureRootsFor(subtree)) {
+    const hit = matchFeatureRoot(r, subtreeRelative);
+    if (hit) return { feature: subtreePrefix + hit.feature, layer: hit.layer };
+  }
+  for (const ent of explicitFeatures()) {
+    for (const re of ent.regexes) {
+      if (re.test(body)) return { feature: subtreePrefix + ent.name, layer: null };
+    }
+  }
+  for (const re of featurePatterns()) {
+    const m = body.match(re);
+    if (m && m[1]) return { feature: subtreePrefix + m[1], layer: null };
+  }
+  return { feature: null, layer: null };
+}
+
+// A node belongs to a "feature" if its path lies inside a configured
+// featureRoot, OR matches the legacy `features.pattern` regex. Nodes with
+// no feature get a white border. Data-driven via the bundle.
+function featureOf(nodeId) {
+  return resolveFeatureAndLayer(nodeId).feature;
+}
+// The "layer" is the named horizontal slice a feature-bearing node lives
+// in (domain, services, routes, …). Used for node border colour so users
+// can see which layer a file in a feature cluster came from. Returns null
+// for nodes outside featureRoots.
+function layerOf(nodeId) {
+  return resolveFeatureAndLayer(nodeId).layer;
+}
+
+// Find the structural group a node belongs to (if any). Groups are config-
+// driven, per-subtree, ordered — first match wins. Returns the *group key*
+// `${subtree}|${groupName}` so callers can use it as a Map/Set key without
+// worrying about cross-subtree collisions.
+function groupKeyForId(nodeId) {
+  const groupsBySubtree = window.__BUNDLE__ && window.__BUNDLE__.subtreeGroups;
+  if (!groupsBySubtree) return null;
+  const { subtree, body } = stripIdForMatching(nodeId);
+  // In single-subtree mode, ids don't carry a "<sub>::" prefix. Fall back
+  // to the currently-selected subtree so groups still resolve.
+  const sub = subtree || (state && state.subtree && state.subtree !== "all" ? state.subtree : null);
+  if (!sub) return null;
+  const groups = groupsBySubtree[sub];
+  if (!groups || !groups.length) return null;
+  for (const g of groups) {
+    if (g.prefix && body.startsWith(g.prefix)) return `${sub}|${g.name}`;
+    if (g.pattern) {
+      let re = g.__re;
+      if (!re) { try { re = g.__re = new RegExp(g.pattern); } catch (_) { continue; } }
+      if (re.test(body)) return `${sub}|${g.name}`;
+    }
+  }
+  return null;
+}
+
+function groupNameFromKey(key) {
+  const bar = key.indexOf("|");
+  return bar >= 0 ? key.slice(bar + 1) : key;
+}
+
+// Separate palette index for groups so the feature legend isn't polluted
+// by synthetic "group:<name>" entries. Stable across renders (no reset),
+// because group identity doesn't depend on what's currently visible.
+const groupColorMap = {};
+function groupColor(g) {
+  if (g && g.color) return g.color;
+  const name = g && g.name;
+  if (!name) return FEATURE_PALETTE[0];
+  if (!(name in groupColorMap)) {
+    const i = Object.keys(groupColorMap).length;
+    // Offset into the palette so groups don't trivially share a colour with
+    // features that happen to be added in the same order.
+    groupColorMap[name] = FEATURE_PALETTE[(i + 7) % FEATURE_PALETTE.length];
+  }
+  return groupColorMap[name];
+}
+
+// Synthetic id for a collapsed group's mega-node.
+function megaNodeId(subtree, groupName) {
+  return `__group::${subtree}::${groupName}`;
+}
+
+let bundle = null;
+let network = null;
+const state = {
+  subtree: null,
+  granularity: "file",
+  // Default to diff-only view; toggling the "unchanged" chip adds it back.
+  active: new Set(["added", "removed", "modified"]),
+  search: "",
+  showViolations: false,
+  showTests: false,    // default: hide test files / test-only packages
+  showDirty: true,     // when false: hide files with uncommitted local edits
+  focusNodeId: null,   // when set: show only the connected sub-graph of this node
+  focusDirection: "downstream", // "downstream" | "upstream"
+  animateFlow: false,  // pulse moving dots along edges in flow direction
+  heatmap: false,      // recolor nodes by incoming-test-edge count
+  // Set of group keys (`${subtree}|${groupName}`) that are currently
+  // collapsed into mega-nodes.
+  collapsedGroups: new Set(),
+  // When set, restrict the graph to nodes matching this legend row, plus
+  // shared/white nodes, plus any node directly connected to a match. Shape:
+  // { kind: "layer" | "feature" | "shared", name: string, color: string }.
+  // Matching by name (not hex) is necessary because (a) layer/feature
+  // palettes share some hexes, and (b) when featureRoots are configured,
+  // border colour reflects the layer — so a feature click would otherwise
+  // match no nodes at all.
+  selectedLegend: null,
+};
+
+// Map a "tests pointing here" count to a colour. 0 → muted slate; rising
+// counts walk the hue from cool blue through cyan/green/yellow into red,
+// with saturation/lightness creeping up so the hottest nodes pop. Pass
+// `alpha` (0..1) to get an hsla() string for halos/gradients.
+function heatToColor(n, max, alpha) {
+  if (!max || n === 0) {
+    return alpha != null ? `rgba(30, 41, 59, ${alpha})` : "#1e293b";
+  }
+  const t = Math.min(1, n / max);
+  const h = (220 - 220 * t).toFixed(0);
+  const s = (75 + 15 * t).toFixed(0);
+  const l = (42 + 18 * t).toFixed(0);
+  return alpha != null
+    ? `hsla(${h}, ${s}%, ${l}%, ${alpha})`
+    : `hsl(${h}, ${s}%, ${l}%)`;
+}
+
+// Canonical feature comparison (mirrors build.py's _canonical_feature: strips
+// a trailing 's' but not 'ss', plus an "ies → y" rule).
+function canonicalFeature(name) {
+  if (!name) return null;
+  // featureOf returns `<subtree>:<feature>` in merged views — keep only the
+  // feature part for the "same feature" check.
+  const colon = name.indexOf(":");
+  let n = (colon >= 0 ? name.slice(colon + 1) : name).toLowerCase();
+  if (n.endsWith("ies") && n.length > 3) return n.slice(0, -3) + "y";
+  if (n.endsWith("ss")) return n;
+  if (n.endsWith("s")) return n.slice(0, -1);
+  return n;
+}
+
+// Directed reach from focusId. Direction "downstream" follows edges forward
+// (descendants — what focus depends on); "upstream" follows edges backward
+// (ancestors — what depends on focus).
+function computeFocusReachable(ds, focusId) {
+  const upstream = state.focusDirection === "upstream";
+  const adj = new Map();
+  for (const e of ds.edges) {
+    const k = upstream ? e.to   : e.from;
+    const v = upstream ? e.from : e.to;
+    if (!adj.has(k)) adj.set(k, []);
+    adj.get(k).push(v);
+  }
+  const seen = new Set([focusId]);
+  const queue = [focusId];
+  while (queue.length) {
+    const cur = queue.shift();
+    for (const n of (adj.get(cur) || [])) {
+      if (seen.has(n)) continue;
+      seen.add(n);
+      queue.push(n);
+    }
+  }
+  return seen;
+}
+
+function toggleFocus(nodeId, direction) {
+  const dir = direction || "downstream";
+  if (state.focusNodeId === nodeId && state.focusDirection === dir) {
+    state.focusNodeId = null;
+  } else {
+    state.focusNodeId = nodeId;
+    state.focusDirection = dir;
+  }
+  render({ fit: true });
+}
+
+// Architectural rule: shared / non-feature code shouldn't reach into a feature's
+// internals. An edge is a violation when its source has no feature but its
+// target does — i.e. shared depending on a vertical slice.
+function isViolationEdge(from, to) {
+  return !featureOf(from) && !!featureOf(to);
+}
+
+// Effective border colour for a raw dataset node — mirrors what buildVisData
+// assigns later, so the legend-colour filter can match nodes before the vis
+// payload is built. Mega-nodes use their group colour; other nodes use the
+// "layer wins, then feature, then white" rule.
+function effectiveBorderColorForRaw(n) {
+  if (n._isMega) {
+    const groupCfgs = (window.__BUNDLE__ && window.__BUNDLE__.subtreeGroups
+      && window.__BUNDLE__.subtreeGroups[n._subtree]) || [];
+    const gname = n.id.split("::").pop();
+    const cfg = groupCfgs.find(g => g.name === gname);
+    return groupColor(cfg || { name: gname });
+  }
+  const fl = resolveFeatureAndLayer(n.id);
+  return colorForLayer(fl.layer) || colorForFeature(fl.feature) || "#ffffff";
+}
+// Pinned positions persist across re-renders (filter toggles, subtree switches).
+// Key: `${subtree}|${granularity}|${nodeId}` so each view has its own layout memory.
+const pinned = {};
+function pinKey(id) { return `${state.subtree}|${state.granularity}|${id}`; }
+
+// Glowing orbs for files being actively edited (live mode).
+// nodeId -> { at: performance.now() }
+const activeOrbs = {};
+const ORB_DURATION_MS = 5000;
+let orbRafScheduled = false;
+
+function triggerOrb(nodeId) {
+  if (!nodeId) return;
+  activeOrbs[nodeId] = { at: performance.now() };
+  if (!orbRafScheduled) {
+    orbRafScheduled = true;
+    requestAnimationFrame(orbTick);
+  }
+}
+
+function orbTick() {
+  const now = performance.now();
+  let alive = false;
+  for (const id in activeOrbs) {
+    if (now - activeOrbs[id].at > ORB_DURATION_MS) delete activeOrbs[id];
+    else alive = true;
+  }
+  if (alive && network) {
+    network.redraw();
+    requestAnimationFrame(orbTick);
+  } else {
+    orbRafScheduled = false;
+  }
+}
+
+// Continuous redraw loop for flow-direction animation. Stops itself when
+// state.animateFlow is toggled off or the network is torn down.
+let flowRafScheduled = false;
+function startFlowTick() {
+  if (flowRafScheduled) return;
+  flowRafScheduled = true;
+  const tick = () => {
+    if (!state.animateFlow || !network) { flowRafScheduled = false; return; }
+    network.redraw();
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+// --- Working-robot mascot ---------------------------------------------------
+// One robot that chases the most recent file edit. Each trip is a
+// duration-based animation: the duration scales sub-linearly with distance
+// (so cross-canvas trips don't drag while short hops stay snappy) and the
+// parametric position uses smootherstep easing for a smooth start and end.
+// If another file is edited mid-flight, the robot teleports to its current
+// target (leaving a trail jump that records that visit) and starts a fresh
+// eased trip toward the new file.
+let robot = null;             // { x, y, targetId, currentPath, trip|null }
+//   trip = { startX, startY, startedAt, duration } — present while animating
+const TRAIL_SPACING_PX = 10;
+
+// Sub-linear distance → ms. Anchors: 100px ≈ 0.7s, 1000px ≈ 1.6s, 4000px ≈ 2.7s.
+// Long cross-graph trips don't take proportionally forever, but a short hop
+// is still visibly an animation rather than a teleport.
+function durationForDistance(d) {
+  return 300 + 400 * Math.sqrt(Math.max(0, d) / 100);
+}
+
+// Smootherstep — zero first AND second derivative at both endpoints, so the
+// robot accelerates from a standstill and decelerates back to one.
+function smootherstep(t) {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  return t * t * t * (t * (6 * t - 15) + 10);
+}
+
+function getNodePos(nodeId) {
+  if (!network || !nodeId) return null;
+  try {
+    const p = network.getPositions([nodeId])[nodeId];
+    if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) return { x: p.x, y: p.y };
+  } catch (_) {}
+  return null;
+}
+
+function startTrip(targetPos) {
+  const d = Math.hypot(targetPos.x - robot.x, targetPos.y - robot.y);
+  if (d < 0.5) { robot.trip = null; return; }
+  robot.trip = {
+    startX: robot.x,
+    startY: robot.y,
+    startedAt: performance.now(),
+    duration: durationForDistance(d),
+  };
+}
+
+function spawnOrTouchRobot(nodeId) {
+  if (!nodeId) return;
+  if (!robot) {
+    // Spawn AT the target file's node so the robot appears right on the
+    // file. Falls back to viewport center only when the target hasn't been
+    // positioned yet (e.g., a live rebuild hasn't run for a brand-new file).
+    // In the fallback case render() will kick off an animated trip once the
+    // target's real position becomes known.
+    let start = getNodePos(nodeId);
+    if (!start && network) {
+      try {
+        const v = network.getViewPosition();
+        if (v && Number.isFinite(v.x) && Number.isFinite(v.y)) start = { x: v.x, y: v.y };
+      } catch (_) {}
+    }
+    if (!start) start = { x: 0, y: 0 };
+    robot = {
+      x: start.x, y: start.y,
+      targetId: nodeId,
+      currentPath: [{ x: start.x, y: start.y }],
+      trip: null,
+    };
+    console.log(`[robot] spawned at ${nodeId} (${start.x.toFixed(0)}, ${start.y.toFixed(0)})`);
+  } else if (robot.targetId !== nodeId) {
+    // Retargeting — teleport to the old target so the robot "finishes" the
+    // previous trip instantly, then start an eased trip to the new file. The
+    // trail records the teleport endpoint so the path visually jumps too.
+    const oldPos = getNodePos(robot.targetId);
+    if (oldPos) {
+      robot.x = oldPos.x;
+      robot.y = oldPos.y;
+      const last = robot.currentPath[robot.currentPath.length - 1];
+      if (!last || Math.hypot(oldPos.x - last.x, oldPos.y - last.y) > 1) {
+        robot.currentPath.push({ x: oldPos.x, y: oldPos.y });
+      }
+    }
+    robot.targetId = nodeId;
+    const newPos = getNodePos(nodeId);
+    if (newPos) startTrip(newPos);
+    else robot.trip = null;
+    console.log(`[robot] teleported to ${oldPos ? "old target" : "(no old pos)"} → heading to ${nodeId}`);
+  }
+  startRobotTick();
+}
+
+let robotRafScheduled = false;
+function startRobotTick() {
+  if (robotRafScheduled) return;
+  robotRafScheduled = true;
+  requestAnimationFrame(robotTick);
+}
+function robotTick(now) {
+  if (!network || !robot) { robotRafScheduled = false; return; }
+
+  const target = getNodePos(robot.targetId);
+  let moving = false;
+  if (target && robot.trip) {
+    const t = (now - robot.trip.startedAt) / robot.trip.duration;
+    if (t >= 1) {
+      robot.x = target.x;
+      robot.y = target.y;
+      robot.trip = null;
+    } else {
+      const e = smootherstep(t);
+      // Re-read target each frame so a live rebuild or drag mid-trip bends
+      // the path toward the new position instead of overshooting.
+      robot.x = robot.trip.startX + (target.x - robot.trip.startX) * e;
+      robot.y = robot.trip.startY + (target.y - robot.trip.startY) * e;
+      moving = true;
+    }
+    const last = robot.currentPath[robot.currentPath.length - 1];
+    if (!last || Math.hypot(robot.x - last.x, robot.y - last.y) > TRAIL_SPACING_PX) {
+      robot.currentPath.push({ x: robot.x, y: robot.y });
+    }
+  }
+  network.redraw();
+  if (moving) {
+    requestAnimationFrame(robotTick);
+  } else {
+    robotRafScheduled = false;
+  }
+}
+
+// Convert a repo-relative path (server/foo/bar.go, website/src/x.tsx, mobile/lib/a/b.dart)
+// into the node ID(s) that match the current view's subtree + granularity.
+// Merged "all" and "flow" views prefix every id with `<subtree>::`; single-subtree
+// views key on the bare fid / pkgId. Mirrors activeIdFor().
+function nodeIdsForRepoPath(repoPath) {
+  let subtree = null;
+  let fid = null;
+  let pkgId = null;
+  if (repoPath.startsWith("server/")) {
+    subtree = "server";
+    fid = repoPath.slice(7);
+    const slash = fid.lastIndexOf("/");
+    const dir = slash >= 0 ? fid.slice(0, slash) : "";
+    pkgId = dir ? `server/${dir}` : "server";
+  } else if (repoPath.startsWith("website/")) {
+    subtree = "website";
+    fid = repoPath.slice(8);
+    const slash = fid.lastIndexOf("/");
+    pkgId = slash >= 0 ? fid.slice(0, slash) : ".";
+  } else if (repoPath.startsWith("mobile/lib/")) {
+    subtree = "mobile";
+    fid = repoPath.slice(11);
+    const slash = fid.lastIndexOf("/");
+    pkgId = slash >= 0 ? fid.slice(0, slash) : ".";
+  }
+  if (!subtree) return [];
+  // Flow is file-level and always prefixed.
+  if (state.granularity === "flow") return [`${subtree}::${fid}`];
+  // Merged "all" view: prefixed ids at the current granularity.
+  if (state.subtree === "all") {
+    return state.granularity === "file" ? [`${subtree}::${fid}`] : [`${subtree}::${pkgId}`];
+  }
+  // Single-subtree view: only fire for the matching subtree, bare ids.
+  if (subtree !== state.subtree) return [];
+  return state.granularity === "file" ? [fid] : [pkgId];
+}
+
+// --- Worker bots (one per worker) ------------------------------------------
+// One bot per active `taskKey`. Listens for `worker-activity` postMessages
+// from the extension host and, for each event, either:
+//   - hops to the file node the SDK just touched (when filePath maps to a
+//     node in the current bundle), or
+//   - wanders — picks a random in-bundle node every ~1.5s and ambles there.
+// Reuses the durationForDistance/smootherstep easing from the live-edit
+// robot so motion looks consistent. Independent state from `robot`, so the
+// live-edit mascot continues working unchanged.
+const workerBots = new Map(); // taskKey -> { x, y, targetId, currentPath, trip, color, wanderTimer, lastActivityAt }
+const WORKER_PALETTE = ["#fbbf24", "#a78bfa", "#34d399", "#fb7185", "#fb923c", "#22d3ee", "#f472b6", "#84cc16"];
+let workerColorIx = 0;
+const WORKER_WANDER_INTERVAL_MS = 1500;
+const WORKER_IDLE_FADE_MS = 120000;
+let workerBotRafScheduled = false;
+
+function allNodeIds() {
+  try {
+    if (network && network.body && network.body.data && network.body.data.nodes) {
+      return network.body.data.nodes.getIds();
+    }
+  } catch (_) {}
+  return [];
+}
+
+function ensureWorkerBot(taskKey) {
+  let bot = workerBots.get(taskKey);
+  if (bot) return bot;
+  const color = WORKER_PALETTE[workerColorIx % WORKER_PALETTE.length];
+  workerColorIx++;
+  let start = { x: 0, y: 0 };
+  try {
+    if (network) {
+      const v = network.getViewPosition();
+      if (v && Number.isFinite(v.x) && Number.isFinite(v.y)) start = { x: v.x, y: v.y };
+    }
+  } catch (_) {}
+  bot = {
+    x: start.x, y: start.y, targetId: null,
+    currentPath: [{ x: start.x, y: start.y }],
+    trip: null, color, wanderTimer: null,
+    lastActivityAt: performance.now(),
+    taskKey,
+  };
+  workerBots.set(taskKey, bot);
+  return bot;
+}
+
+function startBotTrip(bot, target) {
+  const d = Math.hypot(target.x - bot.x, target.y - bot.y);
+  if (d < 0.5) { bot.trip = null; return; }
+  bot.trip = {
+    startX: bot.x, startY: bot.y,
+    startedAt: performance.now(),
+    duration: durationForDistance(d),
+  };
+}
+
+function stopWorkerWander(bot) {
+  if (bot.wanderTimer) {
+    clearInterval(bot.wanderTimer);
+    bot.wanderTimer = null;
+  }
+}
+
+function setBotTarget(bot, nodeId) {
+  if (bot.targetId !== nodeId) {
+    const oldPos = getNodePos(bot.targetId);
+    if (oldPos) {
+      bot.x = oldPos.x; bot.y = oldPos.y;
+      const last = bot.currentPath[bot.currentPath.length - 1];
+      if (!last || Math.hypot(oldPos.x - last.x, oldPos.y - last.y) > 1) {
+        bot.currentPath.push({ x: oldPos.x, y: oldPos.y });
+      }
+    }
+    bot.targetId = nodeId;
+  }
+  const newPos = getNodePos(nodeId);
+  if (newPos) startBotTrip(bot, newPos);
+}
+
+function retargetWorkerBot(taskKey, nodeId) {
+  const bot = ensureWorkerBot(taskKey);
+  bot.lastActivityAt = performance.now();
+  stopWorkerWander(bot);
+  setBotTarget(bot, nodeId);
+  startWorkerBotTick();
+}
+
+function startWorkerWander(taskKey) {
+  const bot = ensureWorkerBot(taskKey);
+  bot.lastActivityAt = performance.now();
+  if (bot.wanderTimer) return; // already wandering
+  const hop = () => {
+    const ids = allNodeIds();
+    if (ids.length === 0) return;
+    const id = ids[Math.floor(Math.random() * ids.length)];
+    setBotTarget(bot, id);
+    startWorkerBotTick();
+  };
+  hop();
+  bot.wanderTimer = setInterval(hop, WORKER_WANDER_INTERVAL_MS);
+}
+
+function startWorkerBotTick() {
+  if (workerBotRafScheduled) return;
+  workerBotRafScheduled = true;
+  requestAnimationFrame(workerBotTick);
+}
+
+function workerBotTick(now) {
+  if (!network || workerBots.size === 0) { workerBotRafScheduled = false; return; }
+  let anyMoving = false;
+  for (const bot of workerBots.values()) {
+    if (!bot.targetId) continue;
+    const target = getNodePos(bot.targetId);
+    if (!target) continue;
+    if (bot.trip) {
+      const t = (now - bot.trip.startedAt) / bot.trip.duration;
+      if (t >= 1) {
+        bot.x = target.x; bot.y = target.y;
+        bot.trip = null;
+      } else {
+        const e = smootherstep(t);
+        bot.x = bot.trip.startX + (target.x - bot.trip.startX) * e;
+        bot.y = bot.trip.startY + (target.y - bot.trip.startY) * e;
+        anyMoving = true;
+      }
+      const last = bot.currentPath[bot.currentPath.length - 1];
+      if (!last || Math.hypot(bot.x - last.x, bot.y - last.y) > TRAIL_SPACING_PX) {
+        bot.currentPath.push({ x: bot.x, y: bot.y });
+        if (bot.currentPath.length > 400) bot.currentPath.splice(0, bot.currentPath.length - 400);
+      }
+    }
+  }
+  // Idle GC: a bot that hasn't seen activity in 2min is removed entirely.
+  const fadeBefore = now - WORKER_IDLE_FADE_MS;
+  for (const [k, bot] of workerBots) {
+    if (bot.lastActivityAt < fadeBefore) {
+      stopWorkerWander(bot);
+      workerBots.delete(k);
+    }
+  }
+  network.redraw();
+  if (anyMoving || workerBots.size > 0) {
+    requestAnimationFrame(workerBotTick);
+  } else {
+    workerBotRafScheduled = false;
+  }
+}
+
+// Map an SDK-supplied file path to a node ID in the current bundle. Returns
+// null when there's no match. Tries exact match, then longest suffix match,
+// so absolute paths from Claude's tool_use blocks resolve regardless of
+// workspace-root prefix and slash style.
+function resolveWorkerNodeId(filePath) {
+  if (typeof filePath !== "string" || filePath === "") return null;
+  const norm = filePath.replace(/\\/g, "/").replace(/^\/+/, "");
+  const ids = allNodeIds();
+  if (ids.indexOf(norm) >= 0) return norm;
+  let best = null;
+  for (const id of ids) {
+    if (typeof id !== "string" || id === "") continue;
+    if (norm === id || norm.endsWith("/" + id)) {
+      if (best === null || id.length > best.length) best = id;
+    }
+  }
+  return best;
+}
+
+function handleWorkerActivity(event) {
+  if (!event || typeof event !== "object") return;
+  const taskKey = event.taskKey;
+  if (typeof taskKey !== "string" || taskKey === "") return;
+  const kind = event.kind;
+  ensureWorkerBot(taskKey).lastActivityAt = performance.now();
+  if (kind === "tool" && typeof event.filePath === "string") {
+    const nodeId = resolveWorkerNodeId(event.filePath);
+    if (nodeId !== null) {
+      retargetWorkerBot(taskKey, nodeId);
+      return;
+    }
+    startWorkerWander(taskKey);
+    return;
+  }
+  // All other event kinds (tool without filePath, assistant-text,
+  // phase-start, phase-end) put the bot into wander mode — it's either
+  // thinking, running bash, or touching files outside the bundle.
+  startWorkerWander(taskKey);
+}
+
+// --- Live mode (Server-Sent Events) ----------------------------------------
+let evtSource = null;
+function setLiveBadge(mode, text) {
+  const el = document.getElementById("livebadge");
+  if (!el) return;
+  el.classList.remove("live", "static", "building");
+  el.classList.add(mode);
+  el.textContent = text;
+}
+function connectLive() {
+  // Only attempt when served over http(s) — file:// has no /events endpoint.
+  if (location.protocol === "file:") {
+    setLiveBadge("static", "static");
+    return;
+  }
+  try {
+    evtSource = new EventSource("/events");
+  } catch (_) { return; }
+  evtSource.onopen = () => setLiveBadge("live", "live");
+  evtSource.onerror = () => setLiveBadge("static", "disconnected");
+  evtSource.onmessage = e => {
+    let ev;
+    try { ev = JSON.parse(e.data); } catch { return; }
+    handleLiveEvent(ev);
+  };
+}
+function handleLiveEvent(ev) {
+  if (ev.type === "file_modified" || ev.type === "file_removed") {
+    const ids = nodeIdsForRepoPath(ev.path);
+    console.log(`[live] ${ev.type} ${ev.path} → ids=${JSON.stringify(ids)}`);
+    for (const id of ids) {
+      triggerOrb(id);
+      spawnOrTouchRobot(id);
+    }
+  } else if (ev.type === "rebuild_started") {
+    setLiveBadge("building", "rebuilding…");
+  } else if (ev.type === "graph_update") {
+    window.__BUNDLE__ = ev.bundle;
+    bundle = ev.bundle;
+    setLiveBadge("live", `live · refreshed +${(ev.took_ms||0)/1000|0}s`);
+    setTimeout(() => setLiveBadge("live", "live"), 2500);
+    // Re-render keeping pinned positions; render() preserves viewport by default
+    // so the user's zoom/pan isn't yanked around by a live rebuild.
+    render();
+  } else if (ev.type === "rebuild_failed") {
+    setLiveBadge("static", "rebuild failed");
+    console.warn("[live] rebuild failed:", ev.error);
+  }
+}
+
+const steps = [];
+function step(text, status = "pending") {
+  const id = steps.length;
+  steps.push({ text, status });
+  redrawSteps();
+  return id;
+}
+function stepDone(id, suffix = "") {
+  steps[id].status = "done";
+  if (suffix) steps[id].text += " " + suffix;
+  redrawSteps();
+}
+function stepFail(id, suffix = "") {
+  steps[id].status = "fail";
+  if (suffix) steps[id].text += " " + suffix;
+  redrawSteps();
+}
+function redrawSteps() {
+  const icons = { pending: "⋯", done: "✓", fail: "✗" };
+  const colors = { pending: "#8a93a6", done: "#34d399", fail: "#ef4444" };
+  document.getElementById("status-steps").innerHTML =
+    steps.map(s => `<div><span style="color:${colors[s.status]};width:1em;display:inline-block;">${icons[s.status]}</span> ${s.text}</div>`).join("");
+}
+function showError(msg) {
+  const s = document.getElementById("status");
+  s.style.display = "flex";
+  s.innerHTML = `<div style="max-width:640px"><div style="color:#ef4444;font-weight:bold;margin-bottom:10px;">Could not render graph</div><pre style="white-space:pre-wrap;text-align:left;font:12px ui-monospace,monospace;">${escapeHtml(String(msg))}</pre></div>`;
+}
+function hideStatus() {
+  document.getElementById("status").style.display = "none";
+}
+// Surface any uncaught exception in the overlay so failures are never silent.
+window.addEventListener("error", e => {
+  showError(`Uncaught ${e.error && e.error.name || "error"}: ${e.message}\nat ${e.filename}:${e.lineno}:${e.colno}`);
+});
+window.addEventListener("unhandledrejection", e => {
+  showError(`Unhandled promise rejection: ${e.reason && (e.reason.stack || e.reason.message || e.reason)}`);
+});
+// Yield to the browser so the loading overlay actually paints between steps.
+const yieldFrame = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+function anyDirtyInBundle(b) {
+  for (const sub of Object.values(b.subtrees || {})) {
+    for (const ds of [sub.file, sub.package]) {
+      if (!ds || !ds.nodes) continue;
+      for (const n of ds.nodes) if (n.is_dirty || n.has_dirty) return true;
+    }
+  }
+  return false;
+}
+
+async function load() {
+  const s1 = step("Loading vis-network…");
+  if (window.__visFailed || typeof vis === "undefined") {
+    stepFail(s1);
+    showError("vis-network failed to load from CDN.\nCheck network access to unpkg.com,\nor run `make orca-serve` and open http://localhost:8765/");
+    return;
+  }
+  stepDone(s1);
+
+  const s2 = step("Reading embedded graph data…");
+  if (!window.__BUNDLE__ || typeof window.__BUNDLE__ !== "object") {
+    stepFail(s2);
+    showError("No graph data embedded.\nRun `make orca` to (re)build out/index.html.");
+    return;
+  }
+  bundle = window.__BUNDLE__;
+  const subs = Object.keys(bundle.subtrees || {});
+  stepDone(s2, `(${subs.length} subtrees: ${subs.join(", ")})`);
+  if (anyDirtyInBundle(bundle)) {
+    document.getElementById("dirty-toggle").classList.remove("hidden");
+  }
+  await yieldFrame();
+
+  const shortSha = sha => (sha && sha.length === 40) ? sha.slice(0, 7) : (sha || "");
+  document.getElementById("refmeta").textContent =
+    `${bundle.meta.base} (${shortSha(bundle.meta.base_sha)}) → ${bundle.meta.head} (${shortSha(bundle.meta.head_sha)})`;
+  const subSel = document.getElementById("subtree");
+  for (const name of subs) {
+    const opt = document.createElement("option");
+    opt.value = opt.textContent = name;
+    subSel.appendChild(opt);
+  }
+  // Merged "all subtrees" view — overlays every subtree plus the cross-subtree
+  // route edges (server handler ⇄ client caller) emitted by routes.py.
+  if (subs.length > 1) {
+    const all = document.createElement("option");
+    all.value = "all";
+    all.textContent = "all subtrees";
+    subSel.appendChild(all);
+    subSel.value = "all";
+  }
+  state.subtree = subSel.value;
+  await render({ initial: true, fit: true });
+  connectLive();
+}
+
+// Golden-angle phyllotaxis spiral — packs nodes into a disc with no overlap.
+const PHYLLOTAXIS_ANGLE = Math.PI * (3 - Math.sqrt(5));
+// Minimum centre-to-centre distance between adjacent nodes. Sized for short
+// (basename-only) labels so they don't overlap at default zoom.
+const NODE_SPACING = 75;
+// Last computed layout regions, used by the canvas decorator to draw cluster boundaries.
+let lastClusterRegions = [];
+
+function clusterRadiusFor(count) {
+  return Math.max(NODE_SPACING, NODE_SPACING * Math.sqrt(Math.max(1, count)));
+}
+
+// Lay out one subtree's nodes (or any flat set) on a feature ring centered
+// at the origin. Returns positions, regions (with cx/cy at origin), and the
+// total outer radius so callers can pack multiple layouts side-by-side.
+function computeSingleLayout(visibleRaw) {
+  const groups = {};
+  for (const n of visibleRaw) {
+    const f = featureOf(n.id) || "__shared__";
+    (groups[f] = groups[f] || []).push(n);
+  }
+  const features = Object.keys(groups).filter(k => k !== "__shared__").sort();
+  const shared = groups["__shared__"] || [];
+
+  const sharedR = shared.length ? clusterRadiusFor(shared.length) : 0;
+  const featureRadii = {};
+  let maxFeatureR = 0;
+  for (const f of features) {
+    const r = clusterRadiusFor(groups[f].length);
+    featureRadii[f] = r;
+    if (r > maxFeatureR) maxFeatureR = r;
+  }
+
+  const N = Math.max(1, features.length);
+  const PAD = NODE_SPACING * 1.5;
+  const ringR = Math.max(
+    NODE_SPACING * 8,
+    sharedR + maxFeatureR + PAD * 2,
+    (N * (maxFeatureR + PAD)) / Math.PI,
+  );
+
+  const positions = {};
+  const regions = [];
+
+  features.forEach((f, i) => {
+    const angle = (2 * Math.PI * i) / N - Math.PI / 2;
+    const cx = Math.cos(angle) * ringR;
+    const cy = Math.sin(angle) * ringR;
+    const nodes = groups[f];
+    nodes.forEach((n, j) => {
+      const theta = j * PHYLLOTAXIS_ANGLE;
+      const r = NODE_SPACING * Math.sqrt(j);
+      positions[n.id] = { x: cx + r * Math.cos(theta), y: cy + r * Math.sin(theta) };
+    });
+    regions.push({
+      kind: "feature", name: f, cx, cy,
+      r: featureRadii[f] + 32,
+      color: colorForFeature(f),
+    });
+  });
+
+  shared.forEach((n, j) => {
+    const theta = j * PHYLLOTAXIS_ANGLE;
+    const r = NODE_SPACING * Math.sqrt(j);
+    positions[n.id] = { x: r * Math.cos(theta), y: r * Math.sin(theta) };
+  });
+  if (shared.length) {
+    regions.push({
+      kind: "shared", name: "shared", cx: 0, cy: 0,
+      r: sharedR + 32, color: "#ffffff",
+    });
+  }
+
+  // Total radius = ring distance + biggest feature cluster + small breathing room.
+  const totalR = ringR + maxFeatureR + 40;
+  return { positions, regions, totalR };
+}
+
+// Subtree bubble palette — neutral but distinct enough to read at a glance.
+const SUBTREE_COLORS = { server: "#94a3b8", website: "#fbbf24", mobile: "#22d3ee" };
+
+// File-level layer classifier for the linear flow layout. The columns,
+// left-to-right, walk data from storage out to the rendered UI:
+//
+//   0 STORAGE       server: storage/*, /repository/cypher/* (raw graph queries)
+//   1 REPOSITORY    server: /repository/* (everything else)
+//   2 DOMAIN        server: domain/*
+//   3 HANDLER       server: api/* (route_handlers, usecases, middleware, …)
+//   4 ROUTE DEF     server: api/routes/* (the file the route signature lives in)
+//   5 API SERVICE   client: *.api.ts / *_api.service.dart (HTTP callers)
+//   6 DATA          client: data layer / domain / actions
+//   7 COMPONENT     client: features/*/components/, presentation/widgets/
+//   8 SCREEN/PAGE   client: features/*/screens/, presentation/screens/, page.tsx
+function fileLayerOf(node) {
+  const sub = node._subtree;
+  const fid = node._file_fid || stripPrefix(node.id);
+  if (sub === "server") {
+    if (fid.startsWith("storage/")) return 0;
+    if (fid.indexOf("/repository/cypher/") >= 0) return 0;
+    if (fid.indexOf("/repository/") >= 0) return 1;
+    if (fid.startsWith("domain/")) return 2;
+    if (fid.startsWith("api/routes/")) return 4;
+    if (fid.startsWith("api/")) return 3;
+    return 2;
+  }
+  if (sub === "website") {
+    if (fid.endsWith(".api.ts") || fid.endsWith(".api.tsx")) return 5;
+    if (fid.indexOf(".actions.") >= 0) return 6;
+    if (fid.endsWith("page.tsx") || fid.endsWith("page.jsx")) return 8;
+    if (fid.endsWith(".tsx") || fid.endsWith(".jsx")) {
+      return fid.indexOf("/screens/") >= 0 ? 8 : 7;
+    }
+    return 6;
+  }
+  if (sub === "mobile") {
+    if (fid.endsWith("_api.service.dart") || fid.indexOf("/data/sources/remote/") >= 0) return 5;
+    if (fid.indexOf("/data/") >= 0 || fid.indexOf("/domain/") >= 0) return 6;
+    if (fid.indexOf("/presentation/screens/") >= 0) return 8;
+    if (fid.indexOf("/presentation/") >= 0) return 7;
+    return 6;
+  }
+  return 5;
+}
+const LAYER_NAMES = {
+  0: "STORAGE", 1: "REPOSITORY", 2: "DOMAIN", 3: "HANDLER",
+  4: "ROUTE DEF", 5: "API SERVICE", 6: "DATA / ACTIONS", 7: "COMPONENT", 8: "SCREEN / PAGE",
+};
+const LAYER_COLORS = {
+  0: "#22d3ee", 1: "#06b6d4", 2: "#0ea5e9", 3: "#60a5fa",
+  4: "#a78bfa", 5: "#c084fc", 6: "#f472b6", 7: "#fb923c", 8: "#fbbf24",
+};
+
+function computeFlowLayout(visibleRaw) {
+  // Bucket visible files by their assigned layer.
+  const byLayer = {};
+  for (const n of visibleRaw) {
+    const l = fileLayerOf(n);
+    (byLayer[l] = byLayer[l] || []).push(n);
+  }
+  const layers = Object.keys(byLayer).map(Number).sort((a, b) => a - b);
+
+  // Sized so labels (basename + small font) don't collide and nodes are easy
+  // to click and drag. Wide columns leave room for the route-bridge labels.
+  const COL_WIDTH = 700;
+  const NODE_VERT = 60;
+  const FEATURE_GAP = 110;
+  // The ROUTE DEF column (layer 4) is the visual hub of the flow — multiple
+  // route-bridge edges fan out from each file there, so its nodes need extra
+  // vertical breathing room so the fans don't overlap each other.
+  const ROUTE_LAYER = 4;
+  const ROUTE_NODE_VERT = NODE_VERT * 3;
+  const ROUTE_FEATURE_GAP = FEATURE_GAP * 2;
+
+  const positions = {};
+  const regions = [];
+  let maxHeight = 0;
+
+  // Lay each layer column out at its own x, with feature-grouped vertical
+  // stacks. Each layer is independently recentred vertically afterwards.
+  const perLayer = layers.map(l => {
+    const x = l * COL_WIDTH;
+    const nodes = byLayer[l];
+    // Group by (feature + subtree) so e.g. mobile-widget and website-widgets don't
+    // pile on the same vertical slot.
+    const groups = {};
+    for (const n of nodes) {
+      const key = `${n._feature || "·shared"}::${n._subtree || ""}`;
+      (groups[key] = groups[key] || []).push(n);
+    }
+    const groupKeys = Object.keys(groups).sort();
+    let y = 0;
+    const localPositions = {};
+    const localRegions = [];
+    // Use widened spacing for the ROUTE DEF column so its files (the visual
+    // hubs of the flow) have room for their fanned route-bridge edges.
+    const vert = l === ROUTE_LAYER ? ROUTE_NODE_VERT : NODE_VERT;
+    const featGap = l === ROUTE_LAYER ? ROUTE_FEATURE_GAP : FEATURE_GAP;
+    for (const k of groupKeys) {
+      const featName = k.split("::")[0];
+      groups[k].sort((a, b) => a.id.localeCompare(b.id));
+      const groupStart = y;
+      for (const n of groups[k]) {
+        localPositions[n.id] = { x, y };
+        y += vert;
+      }
+      localRegions.push({
+        kind: "feature", name: featName, cx: x,
+        cy: (groupStart + y) / 2, r: (y - groupStart) / 2 + 22,
+        color: colorForFeature(featName),
+      });
+      y += featGap;
+    }
+    return { x, height: y, positions: localPositions, regions: localRegions };
+  });
+  maxHeight = Math.max(...perLayer.map(p => p.height), 1);
+
+  for (const p of perLayer) {
+    const off = -p.height / 2;
+    for (const id in p.positions) {
+      positions[id] = { x: p.x, y: p.positions[id].y + off };
+    }
+    for (const r of p.regions) {
+      regions.push({ ...r, cy: r.cy + off });
+    }
+  }
+
+  // Column-header bars above the topmost node — big layer names + a thin rule.
+  const headerY = -maxHeight / 2 - 80;
+  for (const l of layers) {
+    const x = l * COL_WIDTH;
+    regions.push({
+      kind: "header", name: LAYER_NAMES[l] || `L${l}`,
+      cx: x, cy: headerY, r: 0, color: LAYER_COLORS[l] || "#94a3b8",
+    });
+  }
+  // Recenter horizontally so the whole flow sits around x=0.
+  const xs = layers.map(l => l * COL_WIDTH);
+  const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
+  for (const id in positions) positions[id].x -= cx;
+  for (const r of regions) r.cx -= cx;
+  return { positions, regions };
+}
+
+function computeLayout(visibleRaw) {
+  // Single-subtree mode: feature ring centered at origin.
+  if (state.granularity === "flow") return computeFlowLayout(visibleRaw);
+  if (state.subtree !== "all") {
+    const { positions, regions } = computeSingleLayout(visibleRaw);
+    return { positions, regions };
+  }
+
+  // Separate the orphan placeholder (unmatched routes) — it sits OUTSIDE the
+  // subtree bubble ring so it doesn't crowd a real subtree's feature clusters.
+  const orphanNodes = visibleRaw.filter(n => n._orphan);
+  const realNodes = visibleRaw.filter(n => !n._orphan);
+
+  // All-subtrees mode: one bubble per subtree, each with its own feature ring.
+  const bySubtree = {};
+  for (const n of realNodes) {
+    const sub = nodeSubtree(n) || "unknown";
+    (bySubtree[sub] = bySubtree[sub] || []).push(n);
+  }
+  const subs = Object.keys(bySubtree).sort();
+
+  // First pass: lay each subtree out at the origin to discover its radius.
+  const per = subs.map(s => ({ sub: s, ...computeSingleLayout(bySubtree[s]) }));
+  const maxR = per.reduce((m, p) => Math.max(m, p.totalR), 0);
+  const BUBBLE_PAD = NODE_SPACING * 3;
+  const bubbleR = maxR + BUBBLE_PAD;
+
+  // Pack bubbles on an outer ring. With 2–4 subtrees this distributes them
+  // evenly; arc length between adjacent bubble centers >= 2 * bubbleR + gap.
+  const N = subs.length;
+  const ringR = Math.max(
+    bubbleR * 1.8,
+    (N * (bubbleR * 2 + BUBBLE_PAD)) / (2 * Math.PI),
+  );
+
+  const positions = {};
+  const regions = [];
+
+  per.forEach((p, i) => {
+    const angle = (2 * Math.PI * i) / N - Math.PI / 2;
+    const cx = Math.cos(angle) * ringR;
+    const cy = Math.sin(angle) * ringR;
+    for (const id in p.positions) {
+      positions[id] = { x: p.positions[id].x + cx, y: p.positions[id].y + cy };
+    }
+    for (const r of p.regions) {
+      regions.push({ ...r, cx: r.cx + cx, cy: r.cy + cy });
+    }
+    // Subtree bubble — drawn first so feature regions sit on top of its fill.
+    regions.push({
+      kind: "subtree", name: p.sub, cx, cy,
+      r: bubbleR, color: SUBTREE_COLORS[p.sub] || "#94a3b8",
+    });
+  });
+
+  // Subtree bubbles must render BEHIND feature regions / nodes; sort them first.
+  regions.sort((a, b) => (a.kind === "subtree" ? -1 : 1)
+                       - (b.kind === "subtree" ? -1 : 1));
+
+  // Park the orphan placeholder above the constellation, well clear of any
+  // subtree bubble, so the dashed edges fan up to a single off-set anchor.
+  if (orphanNodes.length > 0) {
+    const orphanY = -(ringR + bubbleR + NODE_SPACING * 4);
+    orphanNodes.forEach((n, i) => {
+      positions[n.id] = { x: (i - (orphanNodes.length - 1) / 2) * NODE_SPACING * 3, y: orphanY };
+    });
+  }
+
+  return { positions, regions };
+}
+
+// Strip a repo-relative path to the bundle's subtree-relative fid. Mirrors
+// each adapter's `path[len(subpath)+1:]` slicing.
+function repoToFid(repoPath, subtree) {
+  if (subtree === "server")  return repoPath.replace(/^server\//, "");
+  if (subtree === "website") return repoPath.replace(/^website\//, "");
+  if (subtree === "mobile")  return repoPath.replace(/^mobile\/lib\//, "");
+  return repoPath;
+}
+
+// Merge all three subtrees into one dataset with `<subtree>::` prefixes on
+// every id. Adds cross-subtree route edges from bundle.route_edges.
+function mergedSubtreeDataset() {
+  const merged = { nodes: [], edges: [] };
+  // Build fid -> file_node index per subtree so we can resolve repo paths to
+  // package ids at package granularity.
+  const fileNodeIndex = {};
+  for (const sub of Object.keys(bundle.subtrees)) {
+    const idx = (fileNodeIndex[sub] = {});
+    for (const n of bundle.subtrees[sub].file.nodes) idx[n.id] = n;
+  }
+
+  for (const sub of Object.keys(bundle.subtrees)) {
+    const d = bundle.subtrees[sub][state.granularity];
+    for (const n of d.nodes) {
+      merged.nodes.push({ ...n, id: `${sub}::${n.id}`, _subtree: sub,
+                          title: `[${sub}] ${n.title || n.id}` });
+    }
+    for (const e of d.edges) {
+      merged.edges.push({ ...e, from: `${sub}::${e.from}`, to: `${sub}::${e.to}` });
+    }
+  }
+
+  // Cross-subtree route edges from bundle.route_edges. Unmatched routes
+  // (client_file=null) get drawn to a faded "unmatched route" placeholder
+  // node so orphan server endpoints stay visible at a glance.
+  function resolveId(repoPath, subtree) {
+    const fid = repoToFid(repoPath, subtree);
+    if (state.granularity === "file") return `${subtree}::${fid}`;
+    const node = fileNodeIndex[subtree] && fileNodeIndex[subtree][fid];
+    return node ? `${subtree}::${node.package}` : null;
+  }
+  const ORPHAN_ID = "__orphan_route__";
+  let hasOrphan = false;
+  for (const re of (bundle.route_edges || [])) {
+    const from = resolveId(re.server_file, "server");
+    let to;
+    if (re.client_file && re.client_subtree) {
+      to = resolveId(re.client_file, re.client_subtree);
+    } else {
+      to = ORPHAN_ID;
+      hasOrphan = true;
+    }
+    if (!from || !to || from === to) continue;
+    merged.edges.push({
+      from, to, status: re.status,
+      _kind: "route", _method: re.method, _path: re.path_display,
+      _server_file: re.server_file, _client_file: re.client_file,
+      _client_subtree: re.client_subtree,
+      _orphan: to === ORPHAN_ID,
+    });
+  }
+  if (hasOrphan) {
+    merged.nodes.push({
+      id: ORPHAN_ID,
+      label: "unmatched\nroutes",
+      title: "Server routes with no matching client caller",
+      status: "unchanged",
+      size: 1,
+      _orphan: true,
+    });
+  }
+  return merged;
+}
+
+// When the user has collapsed one or more groups, replace each group's
+// members with a single mega-node and rewrite edges to point at it. Edges
+// fully inside a collapsed group are dropped (would be self-loops on the
+// mega-node); edges that cross collapse boundaries are aggregated by
+// (from, to) pair so the viewer renders a single bundled edge.
+//
+// Status aggregation: any added > removed > modified > unchanged wins, so a
+// mega-node "lights up" if any of its members changed.
+function applyGroupCollapse(ds) {
+  if (!state.collapsedGroups || state.collapsedGroups.size === 0) return ds;
+  // Flow view doesn't have a stable group concept (its layout columns are
+  // their own thing) — leave it alone.
+  if (state.granularity === "flow") return ds;
+
+  const STATUS_RANK = { added: 4, removed: 3, modified: 2, unchanged: 1 };
+  function combineStatus(a, b) {
+    return (STATUS_RANK[a] || 0) >= (STATUS_RANK[b] || 0) ? a : b;
+  }
+
+  // For each node, decide whether it's swallowed by a collapsed group.
+  const collapsedFor = new Map();    // nodeId -> mega id
+  const megaInfo = new Map();        // mega id -> { count, status, subtree, group, sizes }
+  for (const n of ds.nodes) {
+    const key = groupKeyForId(n.id);
+    if (!key || !state.collapsedGroups.has(key)) continue;
+    const bar = key.indexOf("|");
+    const sub = key.slice(0, bar);
+    const groupName = key.slice(bar + 1);
+    const mega = megaNodeId(sub, groupName);
+    collapsedFor.set(n.id, mega);
+    let info = megaInfo.get(mega);
+    if (!info) {
+      info = { id: mega, subtree: sub, group: groupName, count: 0,
+               status: "unchanged", sizes: 0,
+               changedFiles: [], anyDirty: false };
+      megaInfo.set(mega, info);
+    }
+    info.count += 1;
+    info.sizes += (n.size || 0);
+    info.status = combineStatus(info.status, n.status);
+    info.anyDirty = info.anyDirty || !!(n.is_dirty || n.has_dirty);
+    if (n.status !== "unchanged") {
+      info.changedFiles.push({ id: n.id, status: n.status });
+    }
+  }
+  if (!megaInfo.size) return ds;
+
+  function mapEndpoint(id) { return collapsedFor.get(id) || id; }
+
+  const newNodes = [];
+  for (const n of ds.nodes) {
+    if (!collapsedFor.has(n.id)) newNodes.push(n);
+  }
+  for (const info of megaInfo.values()) {
+    newNodes.push({
+      id: info.id,
+      label: `🧱 ${info.group}`,
+      title: `[group] ${info.subtree} · ${info.group}\n${info.count} file${info.count===1?"":"s"} collapsed`,
+      status: info.status,
+      size: Math.min(80, 16 + Math.sqrt(info.count) * 4),
+      _isMega: true,
+      _megaCount: info.count,
+      _subtree: info.subtree,
+      is_dirty: info.anyDirty || undefined,
+      changed_files: info.changedFiles,
+    });
+  }
+
+  // Aggregate edges. Self-edges (both ends mapped to the same mega) are dropped.
+  const edgeAcc = new Map();
+  for (const e of ds.edges) {
+    const from = mapEndpoint(e.from);
+    const to = mapEndpoint(e.to);
+    if (from === to) continue;
+    const key = `${e._kind || "imp"}|${from}->${to}`;
+    const existing = edgeAcc.get(key);
+    if (existing) {
+      existing.status = combineStatus(existing.status, e.status);
+    } else {
+      edgeAcc.set(key, { ...e, from, to });
+    }
+  }
+  return { nodes: newNodes, edges: [...edgeAcc.values()] };
+}
+
+function buildVisData() {
+  const rawDs = (state.granularity === "flow")
+    ? (bundle.flow || { nodes: [], edges: [] })
+    : (state.subtree === "all"
+        ? mergedSubtreeDataset()
+        : bundle.subtrees[state.subtree][state.granularity]);
+  const ds = applyGroupCollapse(rawDs);
+  // Pre-seed feature colours from the full dataset so palette indices stay
+  // stable across renders — the colour the user clicked in the legend keeps
+  // pointing at the same feature.
+  assignFeatureColors(ds);
+  const search = state.search.trim().toLowerCase();
+
+  // Focus mode: restrict to the node's connected subgraph (predecessors +
+  // successors, both directions). Stays scoped to the current dataset, so it
+  // composes correctly with subtree / granularity selection.
+  let focusReachable = null;
+  if (state.focusNodeId && ds.nodes.some(n => n.id === state.focusNodeId)) {
+    focusReachable = computeFocusReachable(ds, state.focusNodeId);
+  }
+
+  // Legend colour selection: when a row is picked in the legend, restrict
+  // to (a) nodes matching that legend item, (b) shared/white nodes, and (c)
+  // any node directly connected (in either direction) to a matching node.
+  // We match by the row's kind+name rather than border hex, because when
+  // featureRoots are configured every feature-bearing node's border reflects
+  // its LAYER, so a feature click would otherwise match nothing.
+  let colorVisible = null;
+  if (state.selectedLegend) {
+    const sel = state.selectedLegend;
+    const direct = new Set();
+    const white = new Set();
+    for (const n of ds.nodes) {
+      const fl = resolveFeatureAndLayer(n.id);
+      let isDirect = false;
+      if (sel.kind === "feature") isDirect = fl.feature === sel.name;
+      else if (sel.kind === "layer") isDirect = fl.layer === sel.name;
+      else if (sel.kind === "shared") isDirect = !fl.feature && !fl.layer;
+      if (isDirect) direct.add(n.id);
+      if (!fl.feature && !fl.layer) white.add(n.id);
+    }
+    const attached = new Set();
+    for (const e of ds.edges) {
+      if (direct.has(e.from)) attached.add(e.to);
+      if (direct.has(e.to)) attached.add(e.from);
+    }
+    colorVisible = new Set([...direct, ...white, ...attached]);
+  }
+
+  // Apply every filter EXCEPT the colour filter to compute the layout, so the
+  // colour filter only HIDES nodes — surviving nodes (and their feature
+  // regions) keep the positions they had before the filter was applied,
+  // instead of being repacked into a smaller ring.
+  const layoutInput = ds.nodes
+    .filter(n => state.active.has(n.status))
+    .filter(n => state.showTests || !(n.is_test || n.is_test_only))
+    .filter(n => state.showDirty || !(n.is_dirty || n.has_dirty))
+    .filter(n => !search || n.id.toLowerCase().includes(search))
+    .filter(n => !focusReachable || focusReachable.has(n.id));
+
+  const filteredRaw = colorVisible
+    ? layoutInput.filter(n => colorVisible.has(n.id))
+    : layoutInput;
+
+  const { positions, regions } = computeLayout(layoutInput);
+  lastClusterRegions = regions;
+
+  // --- test heatmap: incoming-from-test edge count per node ---
+  // Walks the raw (pre-filter) edge list so test files/packages contribute
+  // even when they're hidden by the showTests toggle.
+  const testNodeIds = new Set();
+  for (const n of ds.nodes) {
+    if (n.is_test || n.is_test_only) testNodeIds.add(n.id);
+  }
+  const testHeat = new Map();
+  for (const e of ds.edges) {
+    // Only count edges from tests to non-test targets. Test→test edges
+    // (e.g. tests reusing a `test_helper.dart`) shouldn't inflate the
+    // "is this code tested?" signal we're trying to surface.
+    if (testNodeIds.has(e.from) && !testNodeIds.has(e.to)) {
+      testHeat.set(e.to, (testHeat.get(e.to) || 0) + 1);
+    }
+  }
+  let maxHeat = 0;
+  for (const v of testHeat.values()) if (v > maxHeat) maxHeat = v;
+
+  const nodes = filteredRaw.map(n => {
+    const fl = resolveFeatureAndLayer(n.id);
+    const feature = fl.feature;
+    const layer = fl.layer;
+    const featureColor = colorForFeature(feature);
+    const layerColor = colorForLayer(layer);
+    // Layer wins when present: tells you which architectural slice a
+    // file in the cluster came from. When no layer is configured for
+    // this node, we fall back to the legacy feature-coloured border so
+    // existing configs without featureRoots still get coloured rings.
+    const borderColor = layerColor || featureColor || "#ffffff";
+    const pinnedPos = pinned[pinKey(n.id)];
+    const pos = pinnedPos || positions[n.id] || { x: 0, y: 0 };
+    const heat = testHeat.get(n.id) || 0;
+    const heatNorm = maxHeat > 0 ? heat / maxHeat : 0;
+    const changeSuffix = n.change_lines ? ` · Δ${n.change_lines} line${n.change_lines === 1 ? "" : "s"}` : "";
+    const heatSuffix = (state.heatmap || heat > 0) ? ` · 🧪 ${heat} test${heat === 1 ? "" : "s"}` : "";
+    const bg = state.heatmap ? heatToColor(heat, maxHeat) : COLOR[n.status];
+
+    // Mega-nodes (collapsed groups) get their own distinctive treatment:
+    // diamond shape, big bold label, group-color border (always set, even
+    // when featureOf returns null), and a slightly translucent fill so they
+    // read as containers rather than leaves.
+    // Orphan placeholder for server routes with no matching client caller.
+    // Drawn as a faded dashed box so it reads as "this is not a real file" but
+    // still attaches the bundle of dashed route edges from unmatched server
+    // routes so the user can see which endpoints are missing client wiring.
+    if (n._orphan) {
+      return {
+        id: n.id,
+        label: n.label,
+        title: n.title,
+        _status: "unchanged",
+        _orphan: true,
+        shape: "box",
+        size: 16,
+        margin: { top: 8, right: 12, bottom: 8, left: 12 },
+        borderWidth: 1,
+        borderWidthSelected: 2,
+        x: pos.x,
+        y: pos.y,
+        color: {
+          background: "rgba(80,80,90,0.25)",
+          border: "#a78bfa",
+          highlight: { background: "rgba(120,120,135,0.35)", border: "#a78bfa" },
+        },
+        shapeProperties: { borderDashes: [4, 3] },
+        font: { color: "#a78bfa", size: 11, face: "ui-monospace, monospace" },
+      };
+    }
+
+    if (n._isMega) {
+      const groupCfgs = (window.__BUNDLE__ && window.__BUNDLE__.subtreeGroups
+        && window.__BUNDLE__.subtreeGroups[n._subtree]) || [];
+      const gname = n.id.split("::").pop();
+      const cfg = groupCfgs.find(g => g.name === gname);
+      const groupCol = groupColor(cfg || { name: gname });
+      return {
+        id: n.id,
+        label: `🧱 ${gname}\n${n._megaCount} files`,
+        title: n.title + changeSuffix,
+        _status: n.status,
+        _dirty: !!n._dirty,
+        _heat: 0,
+        _heatNorm: 0,
+        _isMega: true,
+        shape: "diamond",
+        size: n.size,
+        borderWidth: 4,
+        borderWidthSelected: 5,
+        x: pos.x,
+        y: pos.y,
+        color: {
+          background: bg,
+          border: groupCol,
+          highlight: { background: bg, border: groupCol },
+        },
+        font: { color: "#e6e8ec", size: 14, multi: false, vadjust: -4, bold: { color: "#e6e8ec", size: 14 } },
+      };
+    }
+
+    return {
+      id: n.id,
+      label: n.label,
+      title: (n.title || n.id) + changeSuffix + heatSuffix,
+      _status: n.status,
+      _dirty: !!(n.is_dirty || n.has_dirty),
+      _heat: heat,
+      _heatNorm: heatNorm,
+      shape: "dot",
+      // Node radius scales with the size of the change (added/removed lines).
+      // Unchanged nodes fall back to the fan-out / file-count weighting so they
+      // don't shrink to invisibility in the static view.
+      size: (n.change_lines && n.change_lines > 0)
+        ? Math.min(48, 6 + Math.sqrt(n.change_lines) * 2)
+        : Math.min(30, 6 + Math.sqrt(n.size) * 3),
+      borderWidth: 3,
+      borderWidthSelected: 4,
+      x: pos.x,
+      y: pos.y,
+      // Physics is disabled globally, so we don't need fixed:true. Dragging
+      // works freely, and nothing pulls the node from where you drop it.
+      color: {
+        background: bg,
+        border: borderColor,
+        highlight: { background: bg, border: borderColor },
+      },
+      font: {
+        color: n.status === "unchanged" ? "#9ca3af" : "#e6e8ec",
+        size: 11,
+      },
+    };
+  });
+
+  const visibleIds = new Set(nodes.map(n => n.id));
+  let violationCount = 0;
+  let routeEdgeCount = 0;
+  // Pre-count visible route edges per (from, to) pair so we can fan multiple
+  // edges out into a spread of curves instead of stacking labels on top of
+  // each other. Each pair's edges get evenly-distributed roundness values
+  // alternating CW / CCW so they bow outward from a straight midline.
+  const routeFanTotal = new Map();
+  for (const e of ds.edges) {
+    if (e._kind !== "route") continue;
+    if (!state.active.has(e.status)) continue;
+    if (!visibleIds.has(e.from) || !visibleIds.has(e.to)) continue;
+    const key = e.from + "|" + e.to;
+    routeFanTotal.set(key, (routeFanTotal.get(key) || 0) + 1);
+  }
+  const routeFanIdx = new Map();
+  const edges = ds.edges
+    .filter(e => state.active.has(e.status))
+    .filter(e => visibleIds.has(e.from) && visibleIds.has(e.to))
+    .map((e, i) => {
+      const isRoute = e._kind === "route";
+      if (isRoute) routeEdgeCount++;
+      const violation = !isRoute && isViolationEdge(e.from, e.to);
+      if (violation) violationCount++;
+      const highlight = state.showViolations && violation;
+
+      if (isRoute) {
+        // Route edges: thicker, distinct purple-ish hue, status-coloured when
+        // added/removed, labelled with `METHOD /path` so the contract is
+        // visible at a glance.
+        const routeColor = e.status === "unchanged" ? "#a78bfa"
+                          : e.status === "added"   ? "#34d399"
+                          : e.status === "removed" ? "#ef4444"
+                          : "#fbbf24";
+
+        // Fan-out: compute a UNIQUE roundness for this edge among all routes
+        // between the same pair so their labels don't collide. Scale the step
+        // by `total` so the outermost edges hit ~0.95 — for pairs with many
+        // routes (e.g. 39 between hive_routes.go and hive_api.service.dart) a
+        // fixed step would clamp dozens of edges to the same roundness and
+        // they'd stack again.
+        const key = e.from + "|" + e.to;
+        const idx = routeFanIdx.get(key) || 0;
+        routeFanIdx.set(key, idx + 1);
+        const total = routeFanTotal.get(key) || 1;
+        const maxOff = (total - 1) / 2;
+        const offset = idx - maxOff;                // …, -1, -0.5, 0, 0.5, 1, …
+        const step = maxOff > 0 ? 0.95 / maxOff : 0;
+        const roundness = Math.abs(offset) * step;
+        const smoothType = offset === 0 ? "continuous"
+                         : (offset > 0 ? "curvedCW" : "curvedCCW");
+
+        return {
+          id: `r${i}`,
+          from: e.from,
+          to: e.to,
+          _status: e.status,
+          _kind: "route",
+          _method: e._method,
+          _path: e._path,
+          _server_file: e._server_file,
+          _client_file: e._client_file,
+          _client_subtree: e._client_subtree,
+          arrows: "to",
+          label: `${e._method} ${e._path}`,
+          font: {
+            color: routeColor,
+            size: 10,
+            background: "rgba(11,13,18,0.85)",
+            strokeWidth: 0,
+            face: "ui-monospace, monospace",
+            align: "horizontal",
+          },
+          color: { color: routeColor, opacity: 0.85, highlight: routeColor },
+          width: 2.4,
+          dashes: [10, 4],
+          // `enabled: true` explicitly so per-edge config overrides the
+          // global `smooth: false` set in network options.
+          smooth: { enabled: true, type: smoothType, roundness },
+        };
+      }
+
+      return {
+        id: `e${i}`,
+        from: e.from,
+        to: e.to,
+        _status: e.status,
+        _violation: violation,
+        arrows: "to",
+        color: {
+          color: highlight ? "#ff2d2d" : (e.status === "unchanged" ? "#8a93a6" : COLOR[e.status]),
+          opacity: highlight ? 1.0 : (e.status === "unchanged" ? 0.7 : 0.9),
+        },
+        width: highlight ? 2.6 : (e.status === "unchanged" ? 1.0 : 1.8),
+        // No `smooth` here — inherits the global `smooth: false` so import
+        // edges render as straight lines (cheap; thousands of them).
+      };
+    });
+
+  // Precompute lists the canvas hooks need every frame so pan/zoom doesn't
+  // have to refilter thousands of nodes per redraw.
+  const dirtyIds = [];
+  const heatedNodes = [];
+  const flowEdgeEndpoints = new Set();
+  for (const n of nodes) {
+    if (n._dirty) dirtyIds.push(n.id);
+    if (n._heat > 0) heatedNodes.push(n);
+  }
+  for (const e of edges) {
+    if (e._kind === "route") continue;
+    flowEdgeEndpoints.add(e.from);
+    flowEdgeEndpoints.add(e.to);
+  }
+  return { nodes, edges, raw: ds, violationCount, routeEdgeCount, maxHeat,
+           dirtyIds, heatedNodes, flowEdgeEndpointIds: [...flowEdgeEndpoints] };
+}
+
+function renderLegend() {
+  const el = document.getElementById("legend");
+  const layers = Object.entries(layerColorMap).sort((a, b) => a[0].localeCompare(b[0]));
+  const features = Object.entries(featureColorMap).sort((a, b) => a[0].localeCompare(b[0]));
+  if (!layers.length && !features.length) { el.style.display = "none"; return; }
+  el.style.display = "block";
+  const sel = state.selectedLegend;
+  const selCls = (kind, name) => sel && sel.kind === kind && sel.name === name ? " selected" : "";
+  const esc = s => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+  // When featureRoots are configured, layers drive border colour and
+  // features drive cluster identity — so the legend leads with layers
+  // (what each border colour means) and uses features mainly as a header
+  // showing which clusters exist on screen.
+  const layerSection = layers.length
+    ? `<h3>Layer (border colour)</h3>` +
+      layers.map(([name, color]) =>
+        `<div class="row${selCls("layer", name)}" data-kind="layer" data-name="${esc(name)}" data-color="${safeColor(color)}"><span class="ring" style="border-color:${safeColor(color)}"></span>${esc(name)}</div>`).join("")
+    : "";
+  const featureSection = features.length
+    ? `<h3${layers.length ? ` style="margin-top:10px;"` : ""}>Feature cluster${layers.length ? "" : " (border colour)"}</h3>` +
+      features.map(([name, color]) =>
+        layers.length
+          ? `<div class="row${selCls("feature", name)}" data-kind="feature" data-name="${esc(name)}" data-color="${safeColor(color)}"><span class="ring" style="border-color:${safeColor(color)};border-style:dashed"></span>${esc(name)}</div>`
+          : `<div class="row${selCls("feature", name)}" data-kind="feature" data-name="${esc(name)}" data-color="${safeColor(color)}"><span class="ring" style="border-color:${safeColor(color)}"></span>${esc(name)}</div>`).join("")
+    : "";
+  el.innerHTML =
+    layerSection +
+    featureSection +
+    `<div class="row${selCls("shared", "")}" data-kind="shared" data-name="" data-color="#ffffff" style="margin-top:6px;border-top:1px solid var(--border);padding-top:6px;">` +
+    `<span class="ring" style="border-color:#fff"></span>shared / outside features</div>` +
+    (sel ? `<div class="row" style="margin-top:6px;color:var(--muted);font-size:11px;cursor:pointer;" id="legend-clear">✕ clear colour filter</div>` : ``);
+  el.querySelectorAll(".row[data-kind]").forEach(row => {
+    row.addEventListener("click", () => {
+      const kind = row.dataset.kind;
+      const name = row.dataset.name;
+      const color = row.dataset.color;
+      const cur = state.selectedLegend;
+      state.selectedLegend = (cur && cur.kind === kind && cur.name === name)
+        ? null
+        : { kind, name, color };
+      render();
+    });
+  });
+  const clr = document.getElementById("legend-clear");
+  if (clr) clr.addEventListener("click", () => { state.selectedLegend = null; render(); });
+}
+
+// Group counts pre-computed before any collapsing — the count includes nodes
+// that would be hidden, so the popover stays useful after collapse.
+function computeGroupCensus() {
+  const subtreeGroups = window.__BUNDLE__ && window.__BUNDLE__.subtreeGroups;
+  if (!subtreeGroups) return [];
+  const out = [];
+  // Which subtrees should we report on? In "all" view → every subtree that
+  // has groups. In single view → just that subtree.
+  const wanted = state.subtree === "all"
+    ? Object.keys(subtreeGroups)
+    : (subtreeGroups[state.subtree] ? [state.subtree] : []);
+  for (const sub of wanted) {
+    const groups = subtreeGroups[sub] || [];
+    if (!groups.length) continue;
+    // Walk every node in this subtree's file granularity (file count is the
+    // intuitive census; pkg view shares the same groups).
+    const census = new Map();
+    const nodesAtFile = bundle.subtrees[sub] && bundle.subtrees[sub].file
+      ? bundle.subtrees[sub].file.nodes : [];
+    for (const n of nodesAtFile) {
+      // Build the same id featureOf / groupForId would see in the current
+      // view: prefix `<sub>::` in merged mode, bare fid otherwise.
+      const synthId = state.subtree === "all" ? `${sub}::${n.id}` : n.id;
+      const key = groupKeyForId(synthId);
+      if (!key) continue;
+      census.set(key, (census.get(key) || 0) + 1);
+    }
+    for (const g of groups) {
+      const key = `${sub}|${g.name}`;
+      out.push({
+        key, subtree: sub, name: g.name,
+        match: g.prefix ? `prefix: ${g.prefix}` : `pattern: ${g.pattern}`,
+        color: groupColor(g),
+        count: census.get(key) || 0,
+      });
+    }
+  }
+  return out;
+}
+
+function renderGroupsPopover() {
+  const el = document.getElementById("groups-popover");
+  const census = computeGroupCensus();
+  const collapseAllBtn = `<span class="gc-toggle" id="groups-collapse-all">collapse all</span>`;
+  const expandAllBtn = `<span class="gc-toggle" id="groups-expand-all">expand all</span>`;
+  const showSubtree = state.subtree === "all";
+  let body;
+  if (!census.length) {
+    body = `<div class="empty">No groups configured for this view.<br>Add <code>groups</code> to your subtree config to carve out structural sections (e.g. <code>app/</code>, <code>shared/</code>, <code>services/</code>) that can be collapsed.</div>`;
+  } else {
+    body = census.map(g => {
+      const collapsed = state.collapsedGroups.has(g.key);
+      return `<div class="grouprow${collapsed ? " collapsed" : ""}" data-key="${g.key}">
+        <span class="gc-swatch" style="background:${g.color}"></span>
+        <span class="gc-name">${g.name}${showSubtree ? ` <span class="gc-sub">· ${g.subtree}</span>` : ""}<br><span class="gc-sub">${g.match}</span></span>
+        <span class="gc-count">${g.count}</span>
+        <span class="gc-toggle">${collapsed ? "expand" : "collapse"}</span>
+      </div>`;
+    }).join("");
+  }
+  el.innerHTML =
+    `<h3>Groups</h3>` +
+    body +
+    (census.length ? `<div style="display:flex;gap:6px;margin-top:8px;">${collapseAllBtn}${expandAllBtn}</div>` : ``) +
+    `<div class="grow">Collapsing replaces every node in the group with one mega-node, and aggregates edges to/from it. Useful when a structural layer (e.g. routing) is dominating the graph.</div>`;
+  // Per-row click → toggle that group's collapsed state.
+  el.querySelectorAll(".grouprow").forEach(row => {
+    row.addEventListener("click", () => {
+      const key = row.dataset.key;
+      if (!key) return;
+      if (state.collapsedGroups.has(key)) state.collapsedGroups.delete(key);
+      else state.collapsedGroups.add(key);
+      syncGroupsChip();
+      renderGroupsPopover();
+      render();
+    });
+  });
+  const ca = document.getElementById("groups-collapse-all");
+  if (ca) ca.addEventListener("click", e => {
+    e.stopPropagation();
+    for (const g of census) state.collapsedGroups.add(g.key);
+    syncGroupsChip(); renderGroupsPopover(); render();
+  });
+  const ea = document.getElementById("groups-expand-all");
+  if (ea) ea.addEventListener("click", e => {
+    e.stopPropagation();
+    state.collapsedGroups.clear();
+    syncGroupsChip(); renderGroupsPopover(); render();
+  });
+}
+
+function syncGroupsChip() {
+  const chip = document.getElementById("groups-toggle");
+  if (!chip) return;
+  chip.classList.toggle("active", state.collapsedGroups.size > 0);
+}
+
+function openGroupsPopover() {
+  renderGroupsPopover();
+  document.getElementById("groups-popover").classList.add("show");
+}
+function closeGroupsPopover() {
+  document.getElementById("groups-popover").classList.remove("show");
+}
+function toggleGroupsPopover() {
+  const el = document.getElementById("groups-popover");
+  if (el.classList.contains("show")) closeGroupsPopover();
+  else openGroupsPopover();
+}
+
+async function render(opts = {}) {
+  // Snapshot the viewport before we destroy the old network, so we can
+  // restore the user's pan + zoom on the new one. Without this, every
+  // re-render (filter toggle, live rebuild, etc.) jumps the camera back.
+  let savedView = null;
+  if (network) {
+    try {
+      savedView = {
+        position: network.getViewPosition(),
+        scale: network.getScale(),
+      };
+    } catch (_) { savedView = null; }
+  }
+
+  // Reset feature colors so each subtree starts fresh from index 0 of the palette.
+  resetFeatureColors();
+  const data = buildVisData();
+  renderLegend();
+  // Keep the groups popover (if open) in sync with the active subtree's
+  // groups and the latest collapsed-state.
+  if (document.getElementById("groups-popover").classList.contains("show")) {
+    renderGroupsPopover();
+  }
+  syncGroupsChip();
+  // Pre-aggregated counts only exist for the per-subtree file/package
+  // datasets. For "all" mode we sum across subtrees; for "flow" (which has
+  // no equivalent pre-aggregated counts) we derive it from the visible data.
+  let counts;
+  if (state.granularity === "flow") {
+    counts = { nodes: {}, edges: {} };
+    for (const n of data.nodes) counts.nodes[n._status] = (counts.nodes[n._status] || 0) + 1;
+    for (const e of data.edges) counts.edges[e._status] = (counts.edges[e._status] || 0) + 1;
+  } else if (state.subtree === "all") {
+    counts = { nodes: {}, edges: {} };
+    for (const sub of Object.keys(bundle.subtrees)) {
+      const c = bundle.subtrees[sub].counts[state.granularity];
+      for (const k in c.nodes) counts.nodes[k] = (counts.nodes[k] || 0) + c.nodes[k];
+      for (const k in c.edges) counts.edges[k] = (counts.edges[k] || 0) + c.edges[k];
+    }
+  } else {
+    counts = bundle.subtrees[state.subtree].counts[state.granularity];
+  }
+  const dirtyCount = data.nodes.filter(n => n._dirty).length;
+  const routeCount = data.routeEdgeCount || 0;
+  // Compact label for the focused node so it fits in the header.
+  const focusLabel = state.focusNodeId
+    ? (state.focusNodeId.split("::").pop().split("/").pop())
+    : null;
+  document.getElementById("counts").innerHTML =
+    `<span class="swatch added"></span> ${counts.nodes.added||0} ` +
+    `<span class="swatch removed"></span> ${counts.nodes.removed||0} ` +
+    `<span class="swatch modified"></span> ${counts.nodes.modified||0} ` +
+    `<span class="swatch unchanged"></span> ${counts.nodes.unchanged||0} ` +
+    `· edges +${counts.edges.added||0} / -${counts.edges.removed||0} ` +
+    `· showing ${data.nodes.length}/${data.edges.length}` +
+    (routeCount ? ` · <span style="color:#a78bfa">↪ ${routeCount} routes</span>` : "") +
+    (dirtyCount
+      ? ` · <span style="color:#fb923c">◌ ${dirtyCount} dirty</span>`
+      : "") +
+    (state.showViolations
+      ? ` · <span style="color:#ff2d2d;font-weight:600">⚠ ${data.violationCount} violation${data.violationCount===1?'':'s'}</span>`
+      : (data.violationCount
+          ? ` · <span style="color:#f97316">${data.violationCount} potential issue${data.violationCount===1?'':'s'}</span>`
+          : "")) +
+    (focusLabel
+      ? ` · <span id="focus-clear" style="color:#60a5fa;cursor:pointer;border:1px solid #1e3a5f;padding:1px 6px;border-radius:6px;" title="Click to clear focus">🎯 ${state.focusDirection === "upstream" ? "↑ upstream of" : "↓ downstream of"} ${escapeHtml(focusLabel)} ✕</span>`
+      : "") +
+    (state.heatmap
+      ? ` · 🔥 <span title="Untested → most tested" style="display:inline-block;width:90px;height:8px;vertical-align:middle;border:1px solid #1e293b;background:linear-gradient(to right,${
+          [0, 0.25, 0.5, 0.75, 1].map(t => heatToColor(t * (data.maxHeat || 1), data.maxHeat || 1)).join(",")
+        });"></span> <span style="color:var(--muted)">0 → ${data.maxHeat || 0}</span>`
+      : "");
+  // Wire the header's clear-focus chip (rebuilt on every render).
+  const focusClear = document.getElementById("focus-clear");
+  if (focusClear) focusClear.addEventListener("click", () => toggleFocus(state.focusNodeId, state.focusDirection));
+
+  const n = data.nodes.length;
+  let stepId = null;
+  if (opts.initial) {
+    stepId = step(`Placing ${n} nodes / ${data.edges.length} edges…`);
+    await yieldFrame();
+  }
+
+  const container = document.getElementById("graph");
+  const options = {
+    // Physics OFF: deterministic feature-cluster layout, nothing pulls nodes around.
+    physics: { enabled: false },
+    interaction: { hover: true, tooltipDelay: 120, multiselect: true,
+                   dragNodes: true, dragView: true, zoomView: true },
+    nodes: { borderWidth: 1 },
+    // Default: no smoothing. 16K+ import edges getting bezier interpolation
+    // every frame was making pan/zoom unusable. Route edges below opt back
+    // in explicitly with `smooth: { enabled: true, ... }` so vis-network's
+    // option merge applies their per-edge curvature.
+    edges: { selectionWidth: 2, smooth: false },
+  };
+  if (network) network.destroy();
+  network = new vis.Network(container, { nodes: data.nodes, edges: data.edges }, options);
+  // Re-render comment bubbles for the new view; positionBubbles fires per
+  // frame from afterDrawing so this only handles the dataset-changed case.
+  setTimeout(() => renderBubbles(), 0);
+
+  // Paint a filled-and-stroked disc behind each cluster so feature regions
+  // have a hard, visible boundary regardless of how nodes happen to lie.
+  network.on("beforeDrawing", ctx => {
+    // --- robot trail (thick, persistent until hard refresh) ---
+    // Drawn first so it sits under cluster bubbles, edges, and nodes.
+    // Two-pass stroke: wide soft glow underneath, sharp bright core on top.
+    if (robot && robot.currentPath.length >= 2) {
+      const path = robot.currentPath;
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      const strokePath = () => {
+        ctx.beginPath();
+        ctx.moveTo(path[0].x, path[0].y);
+        for (let i = 1; i < path.length; i++) ctx.lineTo(path[i].x, path[i].y);
+        ctx.stroke();
+      };
+      ctx.strokeStyle = "rgba(96, 165, 250, 0.35)";
+      ctx.lineWidth = 7;
+      strokePath();
+      ctx.strokeStyle = "rgba(186, 230, 253, 0.95)";
+      ctx.lineWidth = 3;
+      strokePath();
+      ctx.restore();
+    }
+
+    // --- worker-bot trails (one per worker) ---
+    for (const bot of workerBots.values()) {
+      if (bot.currentPath.length < 2) continue;
+      const path = bot.currentPath;
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      const stroke = () => {
+        ctx.beginPath();
+        ctx.moveTo(path[0].x, path[0].y);
+        for (let i = 1; i < path.length; i++) ctx.lineTo(path[i].x, path[i].y);
+        ctx.stroke();
+      };
+      ctx.strokeStyle = bot.color + "55";
+      ctx.lineWidth = 6;
+      stroke();
+      ctx.strokeStyle = bot.color + "dd";
+      ctx.lineWidth = 2;
+      stroke();
+      ctx.restore();
+    }
+
+    // --- heatmap halos: radial glow projected past each tested node ---
+    if (state.heatmap && data.maxHeat > 0 && data.heatedNodes.length) {
+      const heated = data.heatedNodes;
+      const positions = network.getPositions(heated.map(n => n.id));
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+      for (const n of heated) {
+        const p = positions[n.id];
+        if (!p) continue;
+        const radius = n.size + 14 + 56 * n._heatNorm;
+        const core = heatToColor(n._heat, data.maxHeat, 0.55);
+        const mid  = heatToColor(n._heat, data.maxHeat, 0.22);
+        const edge = heatToColor(n._heat, data.maxHeat, 0);
+        const grad = ctx.createRadialGradient(p.x, p.y, n.size * 0.6, p.x, p.y, radius);
+        grad.addColorStop(0, core);
+        grad.addColorStop(0.45, mid);
+        grad.addColorStop(1, edge);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    for (const region of lastClusterRegions) {
+      ctx.save();
+      if (region.kind === "header") {
+        // Big column header for the flow view — no shape, just bold text.
+        ctx.fillStyle = region.color;
+        ctx.font = "bold 36px ui-monospace, monospace";
+        ctx.textAlign = "center";
+        ctx.fillText(region.name, region.cx, region.cy);
+        ctx.restore();
+        continue;
+      }
+      ctx.beginPath();
+      ctx.arc(region.cx, region.cy, region.r, 0, Math.PI * 2);
+      if (region.kind === "subtree") {
+        // Bigger, thicker, more present — this is the container, not a cluster.
+        ctx.fillStyle = region.color + "14";   // ~8% alpha fill
+        ctx.fill();
+        ctx.strokeStyle = region.color + "dd"; // bold outline
+        ctx.lineWidth = 4;
+        ctx.setLineDash([]);
+        ctx.stroke();
+        // Big label centered above the bubble.
+        ctx.fillStyle = region.color;
+        ctx.font = "bold 28px ui-monospace, monospace";
+        ctx.textAlign = "center";
+        ctx.fillText(region.name.toUpperCase(), region.cx, region.cy - region.r - 18);
+      } else {
+        ctx.fillStyle = region.color + "22";
+        ctx.fill();
+        ctx.strokeStyle = region.color + "cc";
+        ctx.lineWidth = 2;
+        ctx.setLineDash(region.kind === "shared" ? [6, 6] : []);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = region.color;
+        ctx.font = "bold 13px ui-monospace, monospace";
+        ctx.textAlign = "center";
+        ctx.fillText(region.name, region.cx, region.cy - region.r - 8);
+      }
+      ctx.restore();
+    }
+  });
+
+  // Persistent orange ring around any node with uncommitted local edits
+  // (is_dirty / has_dirty). Distinct from the transient blue live-edit orb.
+  // Drawn AFTER nodes so the ring sits on top.
+  network.on("afterDrawing", ctx => {
+    // --- flow-direction animation: moving dots along each edge ---
+    if (state.animateFlow && data.edges.length) {
+      const positions = network.getPositions(data.flowEdgeEndpointIds);
+      const now = performance.now();
+      const PERIOD_MS = 1800;
+      const t = (now % PERIOD_MS) / PERIOD_MS; // 0..1
+      const INSET = 14; // pixels into each endpoint to clear node circle
+      ctx.save();
+      for (const e of data.edges) {
+        if (e._kind === "route") continue;
+        const p1 = positions[e.from]; const p2 = positions[e.to];
+        if (!p1 || !p2) continue;
+        const dx = p2.x - p1.x, dy = p2.y - p1.y;
+        const len = Math.hypot(dx, dy);
+        if (len < INSET * 2 + 4) continue;
+        const ux = dx / len, uy = dy / len;
+        const sx = p1.x + ux * INSET, sy = p1.y + uy * INSET;
+        const ex = p2.x - ux * INSET, ey = p2.y - uy * INSET;
+        const segLen = len - INSET * 2;
+        const dotColor = e._status === "added"    ? "rgba(52, 211, 153, 0.95)"
+                       : e._status === "removed"  ? "rgba(239, 68, 68, 0.95)"
+                       : e._status === "modified" ? "rgba(251, 191, 36, 0.95)"
+                                                  : "rgba(186, 230, 253, 0.9)";
+        ctx.fillStyle = dotColor;
+        const dotPos = t;
+        const px = sx + ux * segLen * dotPos;
+        const py = sy + uy * segLen * dotPos;
+        ctx.beginPath();
+        ctx.arc(px, py, 2.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    if (data.dirtyIds.length) {
+      const dPositions = network.getPositions(data.dirtyIds);
+      ctx.save();
+      ctx.strokeStyle = "#fb923c";   // orange
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([5, 4]);
+      for (const id of data.dirtyIds) {
+        const p = dPositions[id];
+        if (!p) continue;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 18, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // --- working robot: tracks the most-recently-edited file ---
+    if (robot) {
+      const tNow = performance.now();
+      ctx.save();
+      ctx.font = "28px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const bob = Math.sin(tNow / 180 + robot.x * 0.01) * 2.2;
+      const cx = robot.x, cy = robot.y + bob;
+      // Glow halo so the robot is visible against any background.
+      const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, 26);
+      glow.addColorStop(0, "rgba(96, 165, 250, 0.55)");
+      glow.addColorStop(1, "rgba(96, 165, 250, 0)");
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 26, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#fff";
+      ctx.fillText("🤖", cx, cy);
+      ctx.restore();
+    }
+
+    // --- worker bots: one per active worker ---
+    if (workerBots.size > 0) {
+      const tNow = performance.now();
+      ctx.save();
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      for (const bot of workerBots.values()) {
+        const bob = Math.sin(tNow / 200 + bot.x * 0.012) * 2.4;
+        const cx = bot.x, cy = bot.y + bob;
+        // Colored halo so multiple workers are visually distinct.
+        const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, 28);
+        glow.addColorStop(0, bot.color + "99");
+        glow.addColorStop(1, bot.color + "00");
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 28, 0, Math.PI * 2);
+        ctx.fill();
+        // The bot itself — a labeled disc so workers are nameable.
+        ctx.fillStyle = bot.color;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 12, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(15, 23, 42, 0.85)";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        // Task key over the disc, in dark text on the colored bot.
+        ctx.font = "bold 10px ui-monospace, monospace";
+        ctx.fillStyle = "#0f172a";
+        ctx.fillText(bot.taskKey, cx, cy);
+      }
+      ctx.restore();
+    }
+
+    // --- live-edit pulse orbs (blue, transient) ---
+    const ids = Object.keys(activeOrbs);
+    if (!ids.length) return;
+    const positions = network.getPositions(ids);
+    const now = performance.now();
+    for (const id of ids) {
+      const pos = positions[id];
+      if (!pos) continue;
+      const age = now - activeOrbs[id].at;
+      const fade = Math.max(0, 1 - age / ORB_DURATION_MS);
+      if (fade <= 0) continue;
+      const pulse = 1 + 0.35 * Math.sin(age / 240);
+      const baseR = 32 * pulse;
+      ctx.save();
+      const grad = ctx.createRadialGradient(pos.x, pos.y, 0, pos.x, pos.y, baseR * 1.8);
+      grad.addColorStop(0.00, `rgba(96, 165, 250, ${0.55 * fade})`);
+      grad.addColorStop(0.45, `rgba(96, 165, 250, ${0.25 * fade})`);
+      grad.addColorStop(1.00, `rgba(96, 165, 250, 0)`);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, baseR * 1.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = `rgba(125, 211, 252, ${0.9 * fade})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, baseR, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  });
+
+  if (opts.initial) {
+    stepDone(stepId);
+    hideStatus();
+  }
+
+  // If the robot has a target, kick the tick loop on the new network so a
+  // filter toggle that just brought the target into view resumes movement.
+  // Also: if the robot is still at its spawn point (hasn't moved or started a
+  // trip) and the target *now* has a position (e.g., a brand-new file just
+  // appeared via live rebuild), start an animated trip into the target
+  // instead of leaving the robot sitting at its viewport-center fallback.
+  if (robot) {
+    if (robot.currentPath.length <= 1 && !robot.trip) {
+      const p = getNodePos(robot.targetId);
+      if (p) {
+        const dist = Math.hypot(p.x - robot.x, p.y - robot.y);
+        if (dist > 1) {
+          startTrip(p);
+        } else {
+          robot.x = p.x;
+          robot.y = p.y;
+          robot.currentPath = [{ x: p.x, y: p.y }];
+        }
+      }
+    }
+    startRobotTick();
+  }
+
+  // Restore the user's pan + zoom on the new network (or fit on the initial
+  // render). We deliberately don't auto-pin every node here — that snapshot
+  // freezes absolute positions, so when filter toggles shift cluster centers,
+  // pinned nodes stay at their stale absolute coords (visibly outside their
+  // new cluster bubble). The layout is now recomputed fresh every render and
+  // is stable across live rebuilds because ds.nodes is id-sorted upstream
+  // (so phyllotaxis indices don't shuffle). User-dragged pins below still
+  // persist and override the computed position for that one node.
+  requestAnimationFrame(() => {
+    if (opts.fit || !savedView) {
+      network.fit({ animation: false });
+    } else {
+      network.moveTo({
+        position: savedView.position,
+        scale: savedView.scale,
+        animation: false,
+      });
+    }
+  });
+
+  network.on("click", params => {
+    if (params.nodes.length) {
+      showNodePanel(params.nodes[0], data.raw);
+    } else if (params.edges.length) {
+      // Route edges carry their METHOD/path on the vis edge object — pull it
+      // back from the dataset so we can open the route panel.
+      const edgeId = params.edges[0];
+      const visEdge = network.body.data.edges.get(edgeId);
+      if (visEdge && visEdge._kind === "route") {
+        showRoutePanel(visEdge);
+      } else {
+        document.getElementById("sidepanel").classList.remove("show");
+      }
+    } else {
+      document.getElementById("sidepanel").classList.remove("show");
+    }
+  });
+
+  // Dragging just saves the new resting position. No `fixed` — drag again any
+  // time, the node moves freely. Pinned positions survive filter/subtree changes.
+  network.on("dragEnd", params => {
+    if (!params.nodes.length) return;
+    const pos = network.getPositions(params.nodes);
+    for (const id of params.nodes) {
+      pinned[pinKey(id)] = pos[id];
+    }
+    positionBubbles();
+  });
+
+  // Keep bubbles glued to nodes through pan/zoom/animation. afterDrawing
+  // fires on every frame; cheap enough since positionBubbles only updates
+  // a small number of DOM nodes.
+  network.on("afterDrawing", () => positionBubbles());
+  network.on("zoom", () => positionBubbles());
+  network.on("dragging", () => positionBubbles());
+}
+
+function escapeHtml(s) {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function renderDiffHtml(text) {
+  // Walk hunks to track the right-side line number; annotate added/context
+  // lines with data-line/data-side so the review feature can anchor comments
+  // there. Removed lines belong to LEFT (the base side); we still annotate
+  // them so the user can comment on context+removed lines if needed.
+  let rightLine = 0;
+  let leftLine = 0;
+  const lines = text.split("\n").map(raw => {
+    const safe = escapeHtml(raw);
+    if (raw.startsWith("+++") || raw.startsWith("---")) {
+      return `<span class="ln meta">${safe || " "}</span>`;
+    }
+    if (raw.startsWith("@@")) {
+      const m = /@@\s*-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s*@@/.exec(raw);
+      if (m) {
+        leftLine = parseInt(m[1], 10);
+        rightLine = parseInt(m[2], 10);
+      }
+      return `<span class="ln hunk">${safe || " "}</span>`;
+    }
+    if (raw.startsWith("+")) {
+      const ln = rightLine++;
+      return `<span class="ln add has-anchor" data-line="${ln}" data-side="RIGHT">${safe || " "}</span>`;
+    }
+    if (raw.startsWith("-")) {
+      const ln = leftLine++;
+      return `<span class="ln del has-anchor" data-line="${ln}" data-side="LEFT">${safe || " "}</span>`;
+    }
+    // Context: advance both counters but report RIGHT line.
+    const ln = rightLine++;
+    leftLine++;
+    return `<span class="ln has-anchor" data-line="${ln}" data-side="RIGHT">${safe || " "}</span>`;
+  });
+  return `<div class="diff"><pre>${lines.join("")}</pre></div>`;
+}
+
+function renderRawFileHtml(text) {
+  const lines = text.split("\n").map((raw, i) => {
+    const num = String(i + 1).padStart(4, " ");
+    return `<span class="ln"><span style="color:#4b5563;user-select:none;">${num} </span>${escapeHtml(raw) || " "}</span>`;
+  });
+  return `<div class="diff"><pre>${lines.join("")}</pre></div>`;
+}
+
+// In "all subtrees" mode every id is prefixed `<subtree>::`. These helpers
+// pull the subtree out of a node (preferring an explicit `_subtree` tag set
+// during the merge) and strip the prefix to recover the original fid.
+function nodeSubtree(node) {
+  if (node && node._subtree) return node._subtree;
+  if (state.subtree !== "all") return state.subtree;
+  const idx = (node?.id || "").indexOf("::");
+  return idx >= 0 ? node.id.slice(0, idx) : null;
+}
+function stripPrefix(id) {
+  const idx = id.indexOf("::");
+  return idx >= 0 ? id.slice(idx + 2) : id;
+}
+// Convert a node's file-id (subtree-relative) to a repo-relative path. The
+// subtree's `subpath` is echoed into the bundle by the core build step.
+function fidToRepoPath(fid, subtree) {
+  const s = subtree || state.subtree;
+  if (!s || s === "all") return null;
+  const sub = bundle && bundle.subtrees && bundle.subtrees[s];
+  if (!sub) return null;
+  const subpath = typeof sub.subpath === "string" ? sub.subpath.replace(/\/+$/, "") : "";
+  return subpath ? `${subpath}/${fid}` : fid;
+}
+
+// VS Code webview bridge. `acquireVsCodeApi` is injected by VS Code into the
+// webview only — undefined for the CLI's standalone file:// viewer. Cached
+// because VS Code throws on the second `acquireVsCodeApi()` call.
+const __vscodeApi = (() => {
+  if (typeof acquireVsCodeApi !== "function") return null;
+  try { return acquireVsCodeApi(); } catch { return null; }
+})();
+const __pendingFileLoads = new Map();
+let __nextFileLoadId = 1;
+
+// Ask the extension host for a file's contents. Returns a promise that
+// resolves to the text or rejects. Matched in webview.ts by a `loadFile`
+// handler that replies with `{ type: "loadFileResult", requestId, ... }`.
+function loadFileViaVscode(repoPath) {
+  if (!__vscodeApi) return Promise.reject(new Error("not running in VS Code webview"));
+  return new Promise((resolve, reject) => {
+    const requestId = __nextFileLoadId++;
+    __pendingFileLoads.set(requestId, { resolve, reject });
+    __vscodeApi.postMessage({ type: "loadFile", requestId, path: repoPath });
+  });
+}
+
+// Open a file in the editor pane via the existing extension-side openFile
+// handler. Returns true if the request was dispatched (i.e. we're in VS Code).
+function openInEditor(repoPath, line) {
+  if (!__vscodeApi) return false;
+  const msg = { type: "openFile", path: repoPath };
+  if (typeof line === "number") msg.line = line;
+  __vscodeApi.postMessage(msg);
+  return true;
+}
+
+if (__vscodeApi) {
+  window.addEventListener("message", ev => {
+    const data = ev && ev.data;
+    if (!data) return;
+    if (data.type === "loadFileResult") {
+      const pending = __pendingFileLoads.get(data.requestId);
+      if (!pending) return;
+      __pendingFileLoads.delete(data.requestId);
+      if (typeof data.contents === "string") pending.resolve(data.contents);
+      else pending.reject(new Error(data.error || "unknown error"));
+      return;
+    }
+    if (data.type === "graph") {
+      // Live or post-action bundle refresh. Re-render review UI in place.
+      if (data.data) {
+        bundle = data.data;
+        window.__BUNDLE__ = bundle;
+        onReviewBundleUpdated();
+      }
+      return;
+    }
+    if (data.type === "review.result") {
+      const pending = __pendingReviewOps.get(data.requestId);
+      if (!pending) return;
+      __pendingReviewOps.delete(data.requestId);
+      if (data.ok) pending.resolve();
+      else pending.reject(new Error(data.error || "review op failed"));
+      return;
+    }
+    if (data.type === "worker-activity") {
+      handleWorkerActivity(data.event);
+      return;
+    }
+  });
+}
+
+// ===== Review (PR comments) — client-side =====
+
+const __pendingReviewOps = new Map();
+let __nextReviewOpId = 1;
+
+function reviewRequest(payload) {
+  if (!__vscodeApi) return Promise.reject(new Error("not in VS Code webview"));
+  return new Promise((resolve, reject) => {
+    const requestId = __nextReviewOpId++;
+    __pendingReviewOps.set(requestId, { resolve, reject });
+    __vscodeApi.postMessage(Object.assign({ requestId }, payload));
+  });
+}
+
+function reviewState() {
+  return (bundle && bundle.review) || null;
+}
+
+/**
+ * Index review comments three ways for cheap lookup during render:
+ *   - byThreadRoot[id]   = { root: OrcaComment, replies: OrcaComment[] }
+ *   - byPath[path]       = OrcaComment[] (line + node-file)
+ *   - byNonFileNode[key] = OrcaComment[] (key = "pkg|subtree|id" or "grp|subtree|id")
+ */
+function reviewIndex() {
+  const state = reviewState();
+  if (!state) return null;
+  const byThreadRoot = new Map();
+  const byPath = new Map();
+  const byNonFileNode = new Map();
+  const byId = new Map();
+  for (const c of state.comments) byId.set(c.id, c);
+  for (const c of state.comments) {
+    if (c.inReplyTo === null) {
+      byThreadRoot.set(c.id, { root: c, replies: [] });
+    }
+  }
+  for (const c of state.comments) {
+    if (c.inReplyTo !== null) {
+      const root = byThreadRoot.get(c.inReplyTo);
+      if (root) root.replies.push(c);
+    }
+  }
+  for (const c of state.comments) {
+    if (c.inReplyTo !== null) continue;
+    const a = c.anchor;
+    if (a.kind === "line" || a.kind === "node-file") {
+      const arr = byPath.get(a.path) || [];
+      arr.push(c);
+      byPath.set(a.path, arr);
+    } else {
+      const key = (a.kind === "node-package" ? "pkg|" : "grp|") + a.subtree + "|" + a.id;
+      const arr = byNonFileNode.get(key) || [];
+      arr.push(c);
+      byNonFileNode.set(key, arr);
+    }
+  }
+  return { byThreadRoot, byPath, byNonFileNode, byId };
+}
+
+// Look up all root comments anchored to a given node in the current view.
+function commentsForNode(node) {
+  const idx = reviewIndex();
+  if (!idx) return [];
+  const sub = nodeSubtree(node);
+  if (!sub) return [];
+
+  // Mega-node (collapsed group)
+  if (node._isMega || (node.id || "").startsWith("__group::")) {
+    const parts = (node.id || "").split("::");
+    const groupName = parts.slice(2).join("::");
+    const key = "grp|" + (parts[1] || sub) + "|" + groupName;
+    return idx.byNonFileNode.get(key) || [];
+  }
+
+  const fid = stripPrefix(node.id);
+  // Package node
+  if (state.granularity === "package" && !node._file_fid) {
+    const key = "pkg|" + sub + "|" + fid;
+    const direct = idx.byNonFileNode.get(key) || [];
+    // Also surface line/file comments inside this package so the bubble
+    // reflects "this package has feedback".
+    const path = fidToRepoPath(fid, sub);
+    const filePrefix = path ? path + "/" : null;
+    const indirect = [];
+    if (filePrefix) {
+      for (const [p, arr] of idx.byPath) {
+        if (p.startsWith(filePrefix)) for (const c of arr) indirect.push(c);
+      }
+    }
+    return direct.concat(indirect);
+  }
+  // File node
+  const repoPath = fidToRepoPath(fid, sub);
+  if (!repoPath) return [];
+  return (idx.byPath.get(repoPath) || []).filter(c =>
+    c.anchor.kind === "node-file" || c.anchor.kind === "line"
+  );
+}
+
+// Resolve the repo-relative path for a node's file (or null for non-file nodes).
+function repoPathForNode(node) {
+  const sub = nodeSubtree(node);
+  if (!sub) return null;
+  if (node._isMega || (node.id || "").startsWith("__group::")) return null;
+  if (state.granularity === "package" && !node._file_fid) return null;
+  const fid = stripPrefix(node.id);
+  return fidToRepoPath(fid, sub);
+}
+
+// Anchor describing a node for posting a new node-level comment.
+function nodeAnchorFor(node) {
+  const sub = nodeSubtree(node);
+  if (!sub) return null;
+  if (node._isMega || (node.id || "").startsWith("__group::")) {
+    const parts = (node.id || "").split("::");
+    return { kind: "node-group", subtree: parts[1] || sub, id: parts.slice(2).join("::") };
+  }
+  const fid = stripPrefix(node.id);
+  if (state.granularity === "package" && !node._file_fid) {
+    return { kind: "node-package", subtree: sub, id: fid };
+  }
+  const repoPath = fidToRepoPath(fid, sub);
+  if (!repoPath) return null;
+  return { kind: "node-file", path: repoPath };
+}
+
+// ----- Render: All Comments popover -----
+function toggleAllCommentsPopover() {
+  const pop = document.getElementById("allcomments-popover");
+  if (pop.classList.contains("show")) {
+    pop.classList.remove("show");
+  } else {
+    renderAllCommentsPopover();
+    pop.classList.add("show");
+  }
+}
+function renderAllCommentsPopover() {
+  const pop = document.getElementById("allcomments-popover");
+  const idx = reviewIndex();
+  if (!idx) { pop.innerHTML = "<div class='ac-empty'>No review active.</div>"; return; }
+  const roots = Array.from(idx.byThreadRoot.values()).map(t => t.root)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  if (roots.length === 0) {
+    pop.innerHTML = "<h3>All comments</h3><div class='ac-empty'>No comments yet.</div>";
+    return;
+  }
+  const items = roots.map(r => {
+    const anchor = anchorLabel(r.anchor);
+    const meta = (r.outdated ? "outdated · " : "") + (r.resolved ? "resolved · " : "");
+    return `<div class="ac-item" data-anchor='${escapeAttr(JSON.stringify(r.anchor))}' data-id="${r.id}">
+      <div class="ac-anchor">${escapeHtml(anchor)}</div>
+      <div><span class="ac-author">${escapeHtml(r.author)}</span> <span class="muted">${escapeHtml(meta)}${escapeHtml(prettyTime(r.updatedAt))}</span></div>
+      <div class="ac-body">${escapeHtml(r.body)}</div>
+    </div>`;
+  }).join("");
+  const unresolvedIds = roots.filter(r => !r.resolved).map(r => r.id);
+  const claudeRow = unresolvedIds.length > 0
+    ? `<div class="ac-claude-row">
+        <button class="ic-claude-btn" data-act="ask-claude-all" title="Have Claude address every unresolved comment, then reply and resolve on GitHub.">🤖 Ask Claude to handle all (${unresolvedIds.length})</button>
+      </div>`
+    : "";
+  pop.innerHTML = `<h3>All comments (${roots.length})</h3>${claudeRow}${items}`;
+  const askAll = pop.querySelector(".ic-claude-btn[data-act='ask-claude-all']");
+  if (askAll) {
+    askAll.addEventListener("click", e => {
+      e.stopPropagation();
+      openClaudeInstructionComposer({
+        mountTarget: askAll.closest(".ac-claude-row"),
+        commentIds: unresolvedIds,
+        triggerBtn: askAll,
+      });
+    });
+  }
+  pop.querySelectorAll(".ac-item").forEach(el => {
+    el.addEventListener("click", () => {
+      const raw = el.dataset.anchor;
+      let anchor;
+      try { anchor = JSON.parse(raw); }
+      catch (err) {
+        console.error("[orca] ac-item click: bad anchor JSON", raw, err);
+        return;
+      }
+      console.log("[orca] ac-item click", anchor);
+      navigateToAnchor(anchor);
+    });
+  });
+}
+
+// Mount an inline composer where the user can type optional instructions
+// before dispatching the Claude run. `mountTarget` is the row that holds the
+// trigger button; we hide that row while the composer is open and restore it
+// on cancel so the layout stays put.
+function openClaudeInstructionComposer(opts) {
+  const { mountTarget, commentIds, triggerBtn } = opts;
+  if (!mountTarget) return;
+  // Already open for this row? Focus the textarea and bail.
+  const existing = mountTarget.parentElement.querySelector(".claude-composer");
+  if (existing) { existing.querySelector("textarea").focus(); return; }
+
+  const composer = document.createElement("div");
+  composer.className = "composer claude-composer";
+  const n = commentIds.length;
+  const heading = n === 1
+    ? "Optional: instructions for Claude on this comment"
+    : `Optional: instructions for Claude on all ${n} comments`;
+  composer.innerHTML = `
+    <div style="font-size:11px;color:var(--muted);margin-bottom:4px;">${heading}</div>
+    <textarea placeholder="e.g. 'prefer typed callbacks', 'don't touch tests', 'reply only — no code change'"></textarea>
+    <div class="composer-actions">
+      <button class="secondary" data-act="cancel">Cancel</button>
+      <button data-act="send-claude">🤖 Send to Claude</button>
+    </div>`;
+
+  // Hide the trigger row while the composer is visible.
+  mountTarget.style.display = "none";
+  mountTarget.parentElement.insertBefore(composer, mountTarget.nextSibling);
+  const ta = composer.querySelector("textarea");
+  ta.focus();
+
+  const close = () => {
+    composer.remove();
+    mountTarget.style.display = "";
+  };
+
+  composer.querySelector("[data-act='cancel']").addEventListener("click", close);
+  ta.addEventListener("keydown", e => {
+    if (e.key === "Escape") { e.preventDefault(); close(); }
+    // Ctrl/Cmd-Enter submits.
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      composer.querySelector("[data-act='send-claude']").click();
+    }
+  });
+
+  const send = composer.querySelector("[data-act='send-claude']");
+  send.addEventListener("click", async () => {
+    const instructions = (ta.value || "").trim();
+    send.disabled = true;
+    send.textContent = "Opening Claude…";
+    try {
+      await reviewRequest({ type: "review.askClaude", commentIds, instructions });
+      send.textContent = "✓ Claude opened";
+    } catch (err) {
+      send.disabled = false;
+      send.textContent = "🤖 Send to Claude";
+      return;
+    }
+    setTimeout(close, 1200);
+  });
+
+  // Touch triggerBtn just to avoid the unused-param lint; the actual UI hides
+  // its row, so no state change is needed.
+  void triggerBtn;
+}
+function anchorLabel(a) {
+  if (a.kind === "line") return a.path + ":" + a.line;
+  if (a.kind === "node-file") return a.path + " (file)";
+  if (a.kind === "node-package") return a.subtree + "::" + a.id + " (pkg)";
+  if (a.kind === "node-group") return a.subtree + "::" + a.id + " (group)";
+  return "?";
+}
+function prettyTime(iso) {
+  const d = new Date(iso); if (isNaN(d)) return iso;
+  const diff = (Date.now() - d.getTime()) / 1000;
+  if (diff < 60) return "just now";
+  if (diff < 3600) return Math.floor(diff / 60) + "m ago";
+  if (diff < 86400) return Math.floor(diff / 3600) + "h ago";
+  return d.toISOString().slice(0, 10);
+}
+
+function focusGraphNode(nid) {
+  if (!network || !nid) return;
+  try {
+    network.focus(nid, {
+      scale: 1.5,
+      animation: { duration: 500, easingFunction: "easeInOutQuad" },
+    });
+  } catch {}
+}
+
+function scrollPanelToAnchor(anchor) {
+  const panel = document.getElementById("sidepanel");
+  if (!panel) return;
+  let target = null;
+  if (anchor.kind === "line") {
+    const side = anchor.side === "LEFT" ? "LEFT" : "RIGHT";
+    target = panel.querySelector(
+      `.ln[data-side="${side}"][data-line="${anchor.line}"]`,
+    );
+  } else if (anchor.kind === "node-file") {
+    target = panel.querySelector(".comments-tab");
+  }
+  if (!target) return;
+  // Use the panel as the scroll container — scrollIntoView with `block:
+  // "center"` lands the target near the middle of the visible panel.
+  target.scrollIntoView({ behavior: "smooth", block: "center" });
+  // Brief highlight so the user can spot which item they landed on.
+  target.classList.add("scroll-flash");
+  setTimeout(() => target.classList.remove("scroll-flash"), 1500);
+}
+
+function setSubtreeIfNeeded(targetSub) {
+  // "all" view already contains every subtree's nodes; keep the user there.
+  if (state.subtree === "all" || state.subtree === targetSub) return false;
+  state.subtree = targetSub;
+  const sel = document.getElementById("subtree");
+  if (sel) sel.value = targetSub;
+  return true;
+}
+
+function setGranularityIfNeeded(targetGran) {
+  if (state.granularity === targetGran) return false;
+  state.granularity = targetGran;
+  const sel = document.getElementById("granularity");
+  if (sel) sel.value = targetGran;
+  return true;
+}
+
+function navigateToAnchor(anchor) {
+  console.log("[orca] navigateToAnchor in", { anchor, state: { subtree: state.subtree, granularity: state.granularity } });
+  // Resolve to the right subtree + node + open side panel + zoom the graph.
+  if (anchor.kind === "line" || anchor.kind === "node-file") {
+    const sub = subtreeForPath(anchor.path);
+    if (!sub) { console.warn("[orca] navigateToAnchor: no subtree for", anchor.path); return; }
+    const fid = pathToFid(anchor.path, sub);
+    const fileNode = bundle.subtrees[sub]?.file?.nodes?.find(n => n.id === fid);
+    if (!fileNode) {
+      console.warn("[orca] navigateToAnchor: no file node", { sub, fid, path: anchor.path });
+      return;
+    }
+    console.log("[orca] navigateToAnchor: matched file node", { sub, fid });
+    // Flow keeps file granularity globally; otherwise force file gran.
+    const needsRender =
+      setSubtreeIfNeeded(sub) |
+      (state.granularity === "flow" ? 0 : setGranularityIfNeeded("file"));
+    if (needsRender) render({ fit: false });
+    showFileDiff(Object.assign({}, fileNode, { _subtree: sub }), bundle.subtrees[sub].file, null);
+    // setTimeout so focus + scroll run after render's network init has
+    // settled. The 120ms delay covers the case where the file is unchanged
+    // (showFileDiff defers rendering until the async file-load completes).
+    setTimeout(() => focusGraphNode(activeIdFor(sub, fid)), 0);
+    setTimeout(() => scrollPanelToAnchor(anchor), 0);
+    setTimeout(() => scrollPanelToAnchor(anchor), 120);
+    return;
+  }
+  if (anchor.kind === "node-package") {
+    const needsRender =
+      setSubtreeIfNeeded(anchor.subtree) | setGranularityIfNeeded("package");
+    if (needsRender) render({ fit: false });
+    const pkgNode = bundle.subtrees[anchor.subtree]?.package?.nodes?.find(n => n.id === anchor.id);
+    if (pkgNode) showPackagePanel(pkgNode, bundle.subtrees[anchor.subtree].package);
+    setTimeout(() => focusGraphNode(activeIdFor(anchor.subtree, anchor.id)), 0);
+    return;
+  }
+  if (anchor.kind === "node-group") {
+    // Best-effort: open side panel for the mega-node if collapsed; otherwise
+    // notify the user it's currently expanded.
+    const key = anchor.subtree + "|" + anchor.id;
+    if (state.collapsedGroups && state.collapsedGroups.has && state.collapsedGroups.has(key)) {
+      // mega-node should be visible in the rendered ds; find it.
+      const sd = visibleDatasetForCurrentView();
+      const megaId = "__group::" + anchor.subtree + "::" + anchor.id;
+      const mega = sd?.nodes?.find(n => n.id === megaId);
+      if (mega) {
+        showMegaPanel(mega);
+        setTimeout(() => focusGraphNode(megaId), 0);
+      }
+    } else {
+      const sub = bundle.subtrees[anchor.subtree];
+      // Render a synthetic side panel listing comments on this group.
+      const panel = document.getElementById("sidepanel");
+      const idx = reviewIndex();
+      const groupComments = idx ? (idx.byNonFileNode.get("grp|" + anchor.subtree + "|" + anchor.id) || []) : [];
+      panel.innerHTML = `<span class="close" onclick="document.getElementById('sidepanel').classList.remove('show')">×</span>
+        <h2>🧱 ${escapeHtml(anchor.id)} <span style="color:var(--muted);font-weight:normal;">· ${escapeHtml(anchor.subtree)}</span></h2>
+        <div class="row"><span>this group is currently expanded</span><span><a class="muted" id="collapse-this-group" style="cursor:pointer;">collapse</a></span></div>
+        <div class="comments-tab">${renderCommentsList(groupComments, { anchor: anchor })}</div>`;
+      panel.classList.add("show");
+      const collapse = panel.querySelector("#collapse-this-group");
+      if (collapse) collapse.addEventListener("click", () => {
+        if (!state.collapsedGroups) return;
+        state.collapsedGroups.add(key);
+        render();
+        panel.classList.remove("show");
+      });
+      attachCommentEventListeners(panel, anchor);
+    }
+    return;
+  }
+}
+
+function visibleDatasetForCurrentView() {
+  if (!bundle || !state.subtree) return null;
+  if (state.granularity === "flow") return bundle.flow || null;
+  if (state.subtree === "all") return mergedSubtreeDataset();
+  const sub = bundle.subtrees[state.subtree];
+  if (!sub) return null;
+  return state.granularity === "package" ? sub.package : sub.file;
+}
+
+function subtreeForPath(repoPath) {
+  if (!bundle || !bundle.subtrees) return null;
+  let best = null; let bestLen = -1;
+  for (const [name, sub] of Object.entries(bundle.subtrees)) {
+    const sp = (sub.subpath || "").replace(/\/+$/, "");
+    if (!sp) { if (bestLen < 0) { best = name; bestLen = 0; } continue; }
+    if (repoPath === sp || repoPath.startsWith(sp + "/")) {
+      if (sp.length > bestLen) { best = name; bestLen = sp.length; }
+    }
+  }
+  return best;
+}
+function pathToFid(repoPath, sub) {
+  const subBundle = bundle.subtrees[sub];
+  if (!subBundle) return repoPath;
+  const sp = (subBundle.subpath || "").replace(/\/+$/, "");
+  if (!sp) return repoPath;
+  if (repoPath === sp) return "";
+  if (repoPath.startsWith(sp + "/")) return repoPath.slice(sp.length + 1);
+  return repoPath;
+}
+
+function escapeAttr(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/'/g, "&#39;").replace(/"/g, "&quot;");
+}
+
+// Defense-in-depth: status drives a CSS class name and is interpolated into
+// markup, so collapse anything unexpected to "unchanged" rather than trust it.
+function safeStatus(s) {
+  const v = String(s || "");
+  return v === "added" || v === "removed" || v === "modified" || v === "renamed"
+    ? v
+    : "unchanged";
+}
+
+// Colours are interpolated into inline style/attr values. Allow only the
+// shapes the bundle is supposed to emit (hex, rgb(a), CSS var refs); fall back
+// to the muted grey otherwise so a crafted value can't break out of the attr.
+function safeColor(c) {
+  const v = String(c || "");
+  return /^(#[0-9a-fA-F]{3,8}|rgba?\([\d.,\s]+\)|var\(--[\w-]+\))$/.test(v)
+    ? v
+    : "#9ca3af";
+}
+
+// ----- Render: comments inline (side panel, diff, all-comments) -----
+function renderCommentBlock(c, idx, opts) {
+  const replies = (idx.byThreadRoot.get(c.id)?.replies || []).slice()
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const own = opts.viewerLogin && c.author === opts.viewerLogin;
+  const classes = ["inline-comment-block"];
+  if (c.outdated) classes.push("outdated");
+  if (c.resolved) classes.push("resolved");
+  const actions = [];
+  if (c.anchor.kind === "line" || c.anchor.kind === "node-file") {
+    actions.push(`<a data-act="reply" data-id="${c.id}">reply</a>`);
+    actions.push(`<a data-act="resolve" data-id="${c.id}">${c.resolved ? "unresolve" : "resolve"}</a>`);
+  }
+  if (own) {
+    actions.push(`<a data-act="edit" data-id="${c.id}">edit</a>`);
+    actions.push(`<a data-act="delete" data-id="${c.id}">delete</a>`);
+  }
+  const head = `<div class="ic-header">
+    <img class="ic-avatar" src="${escapeAttr(c.avatarUrl || "")}" alt="" onerror="this.style.display='none'"/>
+    <span class="ic-author">${escapeHtml(c.author)}</span>
+    <span class="ic-meta">${escapeHtml(prettyTime(c.updatedAt))}</span>
+  </div>`;
+  const body = `<div class="ic-body" data-id="${c.id}">${escapeHtml(c.body)}</div>`;
+  const replyBlocks = replies.map(r => {
+    const rOwn = opts.viewerLogin && r.author === opts.viewerLogin;
+    const rActs = rOwn ? `<div class="ic-actions"><a data-act="edit" data-id="${r.id}">edit</a><a data-act="delete" data-id="${r.id}">delete</a></div>` : "";
+    return `<div class="ic-reply">
+      <div class="ic-header">
+        <img class="ic-avatar" src="${escapeAttr(r.avatarUrl || "")}" alt="" onerror="this.style.display='none'"/>
+        <span class="ic-author">${escapeHtml(r.author)}</span>
+        <span class="ic-meta">${escapeHtml(prettyTime(r.updatedAt))}</span>
+      </div>
+      <div class="ic-body" data-id="${r.id}">${escapeHtml(r.body)}</div>
+      ${rActs}
+    </div>`;
+  }).join("");
+  const claudeRow = `<div class="ic-claude-row">
+    <button class="ic-claude-btn" data-act="ask-claude" data-id="${c.id}" title="Have Claude address this comment, then reply and resolve on GitHub.">🤖 Ask Claude to handle this</button>
+  </div>`;
+  return `<div class="${classes.join(' ')}" data-root-id="${c.id}">${head}${body}<div class="ic-actions">${actions.join("")}</div>${claudeRow}${replyBlocks}</div>`;
+}
+
+function renderCommentsList(comments, opts) {
+  const idx = reviewIndex();
+  if (!idx) return "";
+  const rs = reviewState();
+  const viewerLogin = (rs && rs.viewer && rs.viewer.login) || null;
+  const roots = comments.filter(c => c.inReplyTo === null);
+  if (roots.length === 0 && !opts?.anchor) return "";
+  const items = roots.map(c => renderCommentBlock(c, idx, { viewerLogin })).join("");
+  const composerHtml = opts?.anchor
+    ? `<div class="composer" data-mode="new">
+        <div style="font-size:11px;color:var(--muted);margin-bottom:4px;">${escapeHtml(anchorLabel(opts.anchor))}</div>
+        <textarea placeholder="Leave a comment…"></textarea>
+        <div class="composer-actions">
+          <button data-act="send" data-anchor='${escapeAttr(JSON.stringify(opts.anchor))}'>Comment</button>
+        </div>
+      </div>`
+    : "";
+  return items + composerHtml;
+}
+
+function attachCommentEventListeners(root, defaultAnchor) {
+  root.querySelectorAll(".inline-comment-block").forEach(block => {
+    block.querySelectorAll(".ic-actions a").forEach(a => {
+      a.addEventListener("click", e => {
+        e.stopPropagation();
+        const act = a.dataset.act;
+        const id = Number(a.dataset.id);
+        if (act === "reply") openReplyComposer(block, id);
+        else if (act === "resolve") toggleResolved(block, id);
+        else if (act === "edit") openEditComposer(block, id);
+        else if (act === "delete") confirmDelete(id);
+      });
+    });
+    const askBtn = block.querySelector(".ic-claude-btn[data-act='ask-claude']");
+    if (askBtn) {
+      askBtn.addEventListener("click", e => {
+        e.stopPropagation();
+        const id = Number(askBtn.dataset.id);
+        openClaudeInstructionComposer({
+          mountTarget: askBtn.closest(".ic-claude-row"),
+          commentIds: [id],
+          triggerBtn: askBtn,
+        });
+      });
+    }
+  });
+  root.querySelectorAll(".composer[data-mode='new']").forEach(c => {
+    const send = c.querySelector("button[data-act='send']");
+    send.addEventListener("click", async () => {
+      const ta = c.querySelector("textarea");
+      const body = (ta.value || "").trim();
+      if (!body) return;
+      let anchor = defaultAnchor;
+      if (send.dataset.anchor) {
+        try { anchor = JSON.parse(send.dataset.anchor); } catch {}
+      }
+      send.disabled = true;
+      send.textContent = "Posting…";
+      try {
+        await reviewRequest({ type: "review.postComment", anchor, body });
+        ta.value = "";
+      } catch (err) {
+        // Error toast was shown by the host; reflect failure locally.
+        send.textContent = "Comment";
+        send.disabled = false;
+        return;
+      }
+      send.textContent = "Comment";
+      send.disabled = false;
+    });
+  });
+}
+
+function openReplyComposer(block, rootId) {
+  if (block.querySelector(".composer[data-mode='reply']")) return;
+  const composer = document.createElement("div");
+  composer.className = "composer";
+  composer.dataset.mode = "reply";
+  composer.innerHTML = `
+    <textarea placeholder="Reply…"></textarea>
+    <div class="composer-actions">
+      <button class="secondary" data-act="cancel">Cancel</button>
+      <button data-act="send-reply">Reply</button>
+    </div>`;
+  block.appendChild(composer);
+  composer.querySelector("textarea").focus();
+  composer.querySelector("[data-act='cancel']").addEventListener("click", () => composer.remove());
+  composer.querySelector("[data-act='send-reply']").addEventListener("click", async () => {
+    const body = (composer.querySelector("textarea").value || "").trim();
+    if (!body) return;
+    const btn = composer.querySelector("[data-act='send-reply']");
+    btn.disabled = true; btn.textContent = "Posting…";
+    try {
+      await reviewRequest({ type: "review.postReply", inReplyToId: rootId, body });
+    } catch {
+      btn.disabled = false; btn.textContent = "Reply";
+      return;
+    }
+    composer.remove();
+  });
+}
+
+function openEditComposer(block, commentId) {
+  const bodyEl = block.querySelector('.ic-body[data-id="' + commentId + '"]') ||
+                  block.querySelector('.ic-reply .ic-body[data-id="' + commentId + '"]');
+  if (!bodyEl) return;
+  const original = bodyEl.textContent;
+  const editor = document.createElement("div");
+  editor.className = "composer";
+  editor.dataset.mode = "edit";
+  editor.innerHTML = `
+    <textarea>${escapeHtml(original)}</textarea>
+    <div class="composer-actions">
+      <button class="secondary" data-act="cancel">Cancel</button>
+      <button data-act="save">Save</button>
+    </div>`;
+  bodyEl.replaceWith(editor);
+  editor.querySelector("textarea").focus();
+  editor.querySelector("[data-act='cancel']").addEventListener("click", () => editor.replaceWith(bodyEl));
+  editor.querySelector("[data-act='save']").addEventListener("click", async () => {
+    const body = (editor.querySelector("textarea").value || "").trim();
+    if (!body) return;
+    const btn = editor.querySelector("[data-act='save']");
+    btn.disabled = true; btn.textContent = "Saving…";
+    try {
+      await reviewRequest({ type: "review.editComment", commentId, body });
+    } catch {
+      btn.disabled = false; btn.textContent = "Save";
+      return;
+    }
+    // The host will re-broadcast a fresh bundle and we'll re-render.
+  });
+}
+
+function confirmDelete(commentId) {
+  if (!window.confirm("Delete this comment?")) return;
+  reviewRequest({ type: "review.deleteComment", commentId }).catch(() => {});
+}
+
+function toggleResolved(block, rootId) {
+  const idx = reviewIndex();
+  const root = idx && idx.byId.get(rootId);
+  if (!root) return;
+  reviewRequest({ type: "review.setResolved", rootCommentId: rootId, resolved: !root.resolved }).catch(() => {});
+}
+
+// ----- Sticky-note bubbles -----
+let __bubblesEnabled = true;
+function ensureBubblesLayer() {
+  // vis-network can clear the contents of its container on destroy/init,
+  // which would wipe our overlay. Re-create it lazily on each render.
+  let layer = document.getElementById("bubbles-layer");
+  const graph = document.getElementById("graph");
+  if (!graph) return null;
+  if (!layer) {
+    layer = document.createElement("div");
+    layer.id = "bubbles-layer";
+    graph.appendChild(layer);
+    console.log("[orca] (re)created #bubbles-layer overlay");
+  }
+  // Bubbles need pointer-events: auto so they're clickable, but that also
+  // swallows wheel events that should zoom the graph. Forward wheel events
+  // landing on a bubble to the vis-network canvas underneath. Guard against
+  // double-binding when the static layer is reused across renders.
+  if (!layer.__orcaWheelForward) {
+    layer.__orcaWheelForward = true;
+    layer.addEventListener("wheel", (e) => {
+      const canvas = graph.querySelector("canvas");
+      if (!canvas) return;
+      e.preventDefault();
+      canvas.dispatchEvent(new WheelEvent("wheel", {
+        bubbles: true, cancelable: true,
+        deltaX: e.deltaX, deltaY: e.deltaY, deltaZ: e.deltaZ, deltaMode: e.deltaMode,
+        clientX: e.clientX, clientY: e.clientY,
+        ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey, metaKey: e.metaKey,
+      }));
+    }, { passive: false });
+  }
+  return layer;
+}
+function renderBubbles() {
+  console.log("[orca] renderBubbles: called", {
+    __bubblesEnabled, hasReviewState: !!reviewState(), hasNetwork: !!network,
+  });
+  const layer = ensureBubblesLayer();
+  if (!layer) {
+    console.log("[orca] renderBubbles: no #graph container — aborting");
+    return;
+  }
+  if (!__bubblesEnabled || !reviewState() || !network) {
+    console.log("[orca] renderBubbles: skipped (preconditions)", {
+      __bubblesEnabled, hasReviewState: !!reviewState(), hasNetwork: !!network,
+    });
+    layer.innerHTML = "";
+    return;
+  }
+  const ds = visibleDatasetForCurrentView();
+  if (!ds) {
+    console.log("[orca] renderBubbles: no dataset", { subtree: state.subtree, granularity: state.granularity });
+    layer.innerHTML = "";
+    return;
+  }
+  const idx = reviewIndex();
+  if (!idx) { layer.innerHTML = ""; return; }
+
+  // Position bubbles using canvas → DOM coords; throttle via rAF on the
+  // shared __bubbleRender state to avoid layout thrashing on every event.
+  const items = [];
+  for (const node of ds.nodes) {
+    const comments = commentsForNode(node);
+    if (!comments.length) continue;
+    const root = comments.find(c => c.inReplyTo === null) || comments[0];
+    items.push({ node, root, count: comments.filter(c => c.inReplyTo === null).length });
+  }
+  console.log("[orca] renderBubbles", {
+    nodes: ds.nodes.length,
+    matched: items.length,
+    subtree: state.subtree,
+    granularity: state.granularity,
+    totalComments: idx.byThreadRoot.size,
+  });
+  const html = items.map(it => {
+    const c = it.root;
+    const cls = ["bubble"];
+    if (c.resolved) cls.push("resolved");
+    if (c.outdated) cls.push("outdated");
+    const more = it.count > 1 ? `<div class="bubble-more">+${it.count - 1} more</div>` : "";
+    // Stash the root comment's anchor so the click handler can scroll the
+    // panel to the same line/file-tab that the bubble represents.
+    return `<div class="${cls.join(' ')}" data-node-id="${escapeAttr(it.node.id)}" data-anchor='${escapeAttr(JSON.stringify(c.anchor))}'>
+      <div class="bubble-author">${escapeHtml(c.author)}</div>
+      <div class="bubble-text">${escapeHtml(c.body || "(empty)")}</div>
+      ${more}
+    </div>`;
+  }).join("");
+  layer.innerHTML = html;
+  positionBubbles();
+  layer.querySelectorAll(".bubble").forEach(b => {
+    b.addEventListener("click", () => {
+      const nid = b.dataset.nodeId;
+      const node = ds.nodes.find(n => n.id === nid);
+      if (!node) return;
+      showNodePanel(nid, ds);
+      let anchor = null;
+      try { anchor = JSON.parse(b.dataset.anchor); } catch {}
+      if (anchor) {
+        // Same double-tap as navigateToAnchor: once now for the synchronous
+        // diff path, once after 120ms for the async unchanged-file path.
+        setTimeout(() => scrollPanelToAnchor(anchor), 0);
+        setTimeout(() => scrollPanelToAnchor(anchor), 120);
+      }
+    });
+  });
+}
+
+function positionBubbles() {
+  const layer = document.getElementById("bubbles-layer");
+  if (!layer || !network) return;
+  const bubbles = layer.querySelectorAll(".bubble");
+  if (!bubbles.length) return;
+  const ids = Array.from(bubbles, b => b.dataset.nodeId);
+  let positions;
+  try { positions = network.getPositions(ids); } catch { return; }
+  for (const b of bubbles) {
+    const id = b.dataset.nodeId;
+    const p = positions[id];
+    if (!p) { b.style.display = "none"; continue; }
+    let dom;
+    try { dom = network.canvasToDOM(p); } catch { continue; }
+    b.style.display = "";
+    b.style.left = dom.x + "px";
+    b.style.top = (dom.y - 14) + "px"; // 14px above the node
+  }
+}
+
+// ----- Diff lines: per-line anchor + composer -----
+function reRenderDiffWithComments() {
+  // Re-call showFileDiff if a file panel is currently open.
+  const panel = document.getElementById("sidepanel");
+  if (!panel.classList.contains("show")) return;
+  // Don't clobber an in-progress comment. A background bundle refresh (the
+  // 60s review poll or a live-mode rebuild) rebuilds the whole panel via
+  // innerHTML — that destroys any open composer textarea, losing the draft
+  // and jumping the user away. If the caret is currently in a panel
+  // textarea, defer: the user's own submit/cancel (which moves focus off the
+  // textarea) or the next refresh will re-render.
+  const active = document.activeElement;
+  if (active && active.tagName === "TEXTAREA" && panel.contains(active)) return;
+  const root = panel.querySelector(".inline-comment-block[data-root-id]");
+  // If we're in a file diff (has a .diff element), re-render the diff section.
+  const diff = panel.querySelector(".diff");
+  if (!diff) return;
+  if (!__lastFileDiffArgs) return;
+  // Preserve the user's scroll position — without this, the bundle-update
+  // poll yanks the panel back to the top every minute while the user is
+  // reading. Set it sync (covers the synchronous-diff path) AND on rAF
+  // (covers cases where browser layout pending makes the sync set a no-op).
+  // For unchanged files showFileDiff writes a short "Loading file…"
+  // placeholder and loads the real source asynchronously, so the sync + rAF
+  // restores both clamp against the placeholder and leave scrollTop at 0
+  // once the real content arrives. A short-lived MutationObserver re-applies
+  // savedScroll until the late content settles.
+  const savedScroll = panel.scrollTop;
+  showFileDiff.apply(null, __lastFileDiffArgs);
+  panel.scrollTop = savedScroll;
+  requestAnimationFrame(() => {
+    panel.scrollTop = savedScroll;
+  });
+  const obs = new MutationObserver(() => {
+    if (panel.scrollTop !== savedScroll) panel.scrollTop = savedScroll;
+  });
+  obs.observe(panel, { childList: true, subtree: true });
+  setTimeout(() => obs.disconnect(), 800);
+}
+
+// We capture the last showFileDiff invocation so we can re-render after
+// review state changes without a full graph refit.
+let __lastFileDiffArgs = null;
+
+/**
+ * Decorate a file-diff side panel with review UI:
+ *   - inject inline comment blocks beneath their anchor line in the diff
+ *   - add per-line composer triggers (click a diff line to comment on it)
+ *   - render a "Comments" tab at the bottom for file-level comments + composer
+ */
+function attachReviewToFilePanel(panel, fileNode, sub, fid) {
+  if (!reviewState()) return;
+  const repoPath = fidToRepoPath(fid, sub);
+  if (!repoPath) return;
+  const idx = reviewIndex();
+  const allForPath = (idx.byPath.get(repoPath) || []);
+  const lineRoots = allForPath.filter(c => c.anchor.kind === "line" && c.inReplyTo === null);
+  const fileRoots = allForPath.filter(c => c.anchor.kind === "node-file" && c.inReplyTo === null);
+
+  // Inline diff comments: insert a block after each line whose data-line+side matches.
+  const diffEl = panel.querySelector(".diff pre");
+  if (diffEl) {
+    const groupedByKey = new Map();
+    for (const c of lineRoots) {
+      const k = c.anchor.side + ":" + c.anchor.line;
+      const arr = groupedByKey.get(k) || []; arr.push(c); groupedByKey.set(k, arr);
+    }
+    for (const [k, arr] of groupedByKey) {
+      const [side, lineStr] = k.split(":");
+      const anchorEl = diffEl.querySelector(`.ln[data-side="${side}"][data-line="${lineStr}"]`);
+      if (!anchorEl) continue;
+      const container = document.createElement("div");
+      container.innerHTML = arr.map(c => renderCommentBlock(c, idx, {
+        viewerLogin: reviewState()?.viewer?.login || null
+      })).join("");
+      anchorEl.parentNode.insertBefore(container, anchorEl.nextSibling);
+    }
+    // Per-line click → open a composer inline at that line.
+    diffEl.addEventListener("click", e => {
+      const ln = e.target.closest && e.target.closest(".ln.has-anchor");
+      if (!ln || !ln.dataset.line) return;
+      // If a composer already exists for this line, focus it.
+      const existing = ln.nextSibling && ln.nextSibling.classList && ln.nextSibling.classList.contains("composer")
+        ? ln.nextSibling : null;
+      if (existing) {
+        const ta = existing.querySelector("textarea"); if (ta) ta.focus();
+        return;
+      }
+      openLineComposer(ln, {
+        kind: "line",
+        path: repoPath,
+        line: parseInt(ln.dataset.line, 10),
+        side: ln.dataset.side === "LEFT" ? "LEFT" : "RIGHT",
+      });
+    });
+  }
+
+  // Comments tab at the bottom: file-level comments + composer.
+  const tab = document.createElement("div");
+  tab.className = "comments-tab";
+  tab.innerHTML = `<h3>File comments (${fileRoots.length})</h3>
+    ${renderCommentsList(fileRoots, { anchor: { kind: "node-file", path: repoPath } })}`;
+  panel.appendChild(tab);
+  attachCommentEventListeners(tab, { kind: "node-file", path: repoPath });
+  // The diff blocks inserted above also need listeners (reply/resolve/edit/
+  // delete). Scope this to diffEl — calling it on `panel` would re-bind the
+  // composer's send button inside `tab` and post each comment twice.
+  if (diffEl) attachCommentEventListeners(diffEl, null);
+}
+
+function openLineComposer(anchorEl, anchor) {
+  const composer = document.createElement("div");
+  composer.className = "composer";
+  composer.dataset.mode = "line";
+  composer.innerHTML = `
+    <div style="font-size:11px;color:var(--muted);margin-bottom:4px;">${escapeHtml(anchorLabel(anchor))}</div>
+    <textarea placeholder="Comment on this line…"></textarea>
+    <div class="composer-actions">
+      <button class="secondary" data-act="cancel">Cancel</button>
+      <button data-act="send">Comment</button>
+    </div>`;
+  anchorEl.parentNode.insertBefore(composer, anchorEl.nextSibling);
+  composer.querySelector("textarea").focus();
+  composer.querySelector("[data-act='cancel']").addEventListener("click", () => composer.remove());
+  composer.querySelector("[data-act='send']").addEventListener("click", async () => {
+    const body = (composer.querySelector("textarea").value || "").trim();
+    if (!body) return;
+    const btn = composer.querySelector("[data-act='send']");
+    btn.disabled = true; btn.textContent = "Posting…";
+    try {
+      await reviewRequest({ type: "review.postComment", anchor, body });
+    } catch {
+      btn.disabled = false; btn.textContent = "Comment";
+      return;
+    }
+    composer.remove();
+  });
+}
+
+/**
+ * Attach a Comments tab to a non-file side panel (package or group). The
+ * anchor is fixed (we know the kind/subtree/id from the caller).
+ */
+function attachReviewToPanel(panel, node, anchor) {
+  if (!reviewState()) return;
+  const comments = commentsForNode(node).filter(c => c.inReplyTo === null);
+  const tab = document.createElement("div");
+  tab.className = "comments-tab";
+  tab.innerHTML = `<h3>Comments (${comments.length})</h3>
+    ${renderCommentsList(comments, { anchor })}`;
+  panel.appendChild(tab);
+  attachCommentEventListeners(tab, anchor);
+}
+
+// ----- Bundle update hook -----
+function onReviewBundleUpdated() {
+  const rs = reviewState();
+  const prBadge = document.getElementById("pr-badge");
+  const reviewChip = document.getElementById("review-chip");
+  const bubblesChip = document.getElementById("bubbles-toggle");
+  if (rs) {
+    prBadge.innerHTML = `<a href="${escapeAttr(rs.pr.url)}" target="_blank">
+      <span class="pr-num">#${rs.pr.number}</span> ${escapeHtml(rs.pr.title)}
+      <span class="pr-state">${rs.pr.draft ? "draft" : rs.pr.state}</span>
+    </a>`;
+    prBadge.classList.remove("hidden");
+    const total = rs.comments.filter(c => c.inReplyTo === null).length;
+    reviewChip.querySelector(".count").textContent = String(total);
+    reviewChip.classList.remove("hidden");
+    bubblesChip.classList.remove("hidden");
+  } else {
+    prBadge.classList.add("hidden");
+    reviewChip.classList.add("hidden");
+    bubblesChip.classList.add("hidden");
+  }
+  // Render side panel + bubbles whenever review state changes.
+  renderBubbles();
+  reRenderDiffWithComments();
+  if (document.getElementById("allcomments-popover").classList.contains("show")) {
+    renderAllCommentsPopover();
+  }
+}
+
+// The active id is the id the CURRENT view uses for this file — it differs
+// between single-subtree (subtree-relative) and merged "all" / "flow" views
+// (prefixed `<subtree>::`). Focus mode keys against the active dataset, so
+// the toggle has to use the same id space.
+function activeIdFor(subtree, fid) {
+  if (state.granularity === "flow" || state.subtree === "all") return `${subtree}::${fid}`;
+  return fid;
+}
+
+function panelHeader(node, focusId) {
+  // Skip the focus toggle when caller has nothing to focus on (route panels,
+  // synthetic nodes, etc.).
+  const target = focusId ?? null;
+  const focusedOn = target && state.focusNodeId === target;
+  const dirRow = (direction, label) => {
+    const on = focusedOn && state.focusDirection === direction;
+    return `
+    <div class="row focus-toggle" data-id="${escapeHtml(target)}" data-direction="${direction}" style="cursor:pointer; user-select:none;">
+      <span>${label}</span>
+      <span class="chip ${on ? 'active' : ''}" style="${on ? 'border-color:var(--accent);background:#1e2533;color:#cbd5e1;' : ''}">${on ? '✓ focused' : 'off'}</span>
+    </div>`;
+  };
+  const focusRows = target == null ? "" :
+    dirRow("downstream", "show only nodes/edges downstream of this one") +
+    dirRow("upstream",   "show only nodes/edges upstream of this one");
+  return `<span class="close" onclick="document.getElementById('sidepanel').classList.remove('show')">×</span>
+    <h2>${escapeHtml(node.id)}</h2>
+    <div class="row"><span>status</span><span><span class="swatch ${node.status}"></span> ${node.status}</span></div>${focusRows}`;
+}
+
+// Remember the user's preferred diff variant so it persists across file clicks.
+let diffMode = "compact"; // "compact" | "full"
+
+function showFileDiff(fileNode, ds, backToPkg) {
+  const panel = document.getElementById("sidepanel");
+  const sub = nodeSubtree(fileNode);
+  const fid = stripPrefix(fileNode.id);
+  const subtree = bundle.subtrees[sub];
+  const diffRaw = subtree.diffs[fid];
+  // Backwards-compat: older bundles stored a plain string per file.
+  const diff = (typeof diffRaw === "string")
+    ? { compact: diffRaw, full: diffRaw }
+    : diffRaw;
+  const outbound = ds.edges ? ds.edges.filter(e => e.from === fileNode.id) : [];
+  const inbound  = ds.edges ? ds.edges.filter(e => e.to === fileNode.id) : [];
+
+  // For unchanged files we have no diff. In live mode we can still pull the
+  // current source from /file/<repo-path> and show it as a whole-file view.
+  // Force the toggle to "full" since "diff only" would be empty.
+  const haveDiff = !!diff;
+  const effectiveMode = haveDiff ? diffMode : "full";
+
+  const toggleBar = haveDiff
+    ? `<div style="margin-top:10px;display:flex;gap:6px;">
+        <span class="chip ${effectiveMode==='compact'?'active':''}" data-mode="compact">diff only</span>
+        <span class="chip ${effectiveMode==='full'?'active':''}"    data-mode="full">whole file</span>
+      </div>`
+    : `<div style="margin-top:8px;font-size:12px;color:var(--muted);">unchanged · showing current file contents</div>`;
+
+  // Only show the "open in editor" affordance when we have both a transport
+  // (VS Code webview) and a path we can resolve to repo-relative.
+  const editorRepoPath = __vscodeApi ? fidToRepoPath(fid, sub) : null;
+  const openInEditorBar = editorRepoPath
+    ? `<div style="margin-top:8px;">
+        <span class="chip open-editor" style="cursor:pointer;">open in editor</span>
+      </div>`
+    : "";
+
+  const bodyId = `diffbody-${Math.random().toString(36).slice(2,8)}`;
+  const placeholder = haveDiff
+    ? renderDiffHtml(diff[effectiveMode] || diff.compact || "")
+    : `<div id="${bodyId}" style="margin-top:10px;color:var(--muted);font-size:12px;">Loading file…</div>`;
+
+  panel.innerHTML =
+    (backToPkg ? `<span class="back" data-pkg="${escapeHtml(backToPkg)}">← back to ${escapeHtml(backToPkg)}</span>` : "") +
+    panelHeader(fileNode, activeIdFor(sub, fid)) +
+    `<div class="row"><span>fan-out</span><span>${outbound.length}</span></div>` +
+    `<div class="row"><span>fan-in</span><span>${inbound.length}</span></div>` +
+    toggleBar +
+    openInEditorBar +
+    placeholder;
+
+  panel.querySelectorAll(".chip[data-mode]").forEach(chip => {
+    chip.addEventListener("click", () => {
+      diffMode = chip.dataset.mode;
+      showFileDiff(fileNode, ds, backToPkg);
+    });
+  });
+  if (editorRepoPath) {
+    const openBtn = panel.querySelector(".chip.open-editor");
+    if (openBtn) openBtn.addEventListener("click", () => openInEditor(editorRepoPath));
+  }
+  if (backToPkg) {
+    panel.querySelector(".back").addEventListener("click", () => {
+      const pkgDs = bundle.subtrees[state.subtree].package;
+      const pkgNode = pkgDs.nodes.find(n => n.id === backToPkg);
+      if (pkgNode) showPackagePanel(pkgNode, pkgDs);
+    });
+  }
+  panel.classList.add("show");
+
+  // Review wiring: capture args for re-render, attach inline diff comments
+  // and the Comments tab if a review session is active.
+  __lastFileDiffArgs = [fileNode, ds, backToPkg];
+  attachReviewToFilePanel(panel, fileNode, sub, fid);
+
+  // For unchanged files we have no diff blob in the bundle, so load the
+  // current source from the host. Three transports, in order:
+  //   1. VS Code webview → postMessage to the extension (preferred, works
+  //      regardless of CSP because nothing leaves the webview).
+  //   2. HTTP — a future `orca serve` / live-mode HTTP host would expose
+  //      /file/<repo-path>. Kept so the CLI emit can be reused there.
+  //   3. file:// fallback — no host available, point the user at their editor.
+  if (!haveDiff) {
+    const target = panel.querySelector("#" + bodyId);
+    const repoPath = fidToRepoPath(fid, sub);
+    if (!repoPath) {
+      target.textContent = "File unchanged. Unable to resolve a repo path for this file.";
+      return;
+    }
+    const renderSource = text => {
+      if (!panel.contains(target)) return;
+      target.outerHTML = renderRawFileHtml(text);
+    };
+    const renderError = msg => {
+      if (!panel.contains(target)) return;
+      target.textContent = msg;
+    };
+    if (__vscodeApi) {
+      loadFileViaVscode(repoPath)
+        .then(renderSource)
+        .catch(err => renderError(`Couldn't load source: ${err.message}`));
+      return;
+    }
+    if (location.protocol === "file:") {
+      target.textContent = "File unchanged. Open the standalone viewer alongside an HTTP host (or use the VS Code extension) to view current contents inline.";
+      return;
+    }
+    fetch("/file/" + repoPath.split("/").map(encodeURIComponent).join("/"))
+      .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text(); })
+      .then(renderSource)
+      .catch(err => renderError(`Couldn't load source: ${err.message}`));
+  }
+}
+
+function showPackagePanel(pkgNode, ds) {
+  const panel = document.getElementById("sidepanel");
+  const sub = nodeSubtree(pkgNode);
+  const outbound = ds.edges.filter(e => e.from === pkgNode.id);
+  const inbound  = ds.edges.filter(e => e.to === pkgNode.id);
+  const changed = pkgNode.changed_files || [];
+  panel.innerHTML =
+    // Package node's id IS already the active dataset's id (we got it from
+    // the rendered ds.nodes), so it's valid as a focus target as-is.
+    panelHeader(pkgNode, pkgNode.id) +
+    `<div class="row"><span>files</span><span>${pkgNode.size}</span></div>` +
+    `<div class="row"><span>fan-out</span><span>${outbound.length}</span></div>` +
+    `<div class="row"><span>fan-in</span><span>${inbound.length}</span></div>` +
+    `<h3 style="font-size:12px;margin:10px 0 4px 0;color:var(--muted)">Changed files (${changed.length})</h3>` +
+    (changed.length
+      ? `<div class="filelist">${changed.map(f =>
+          `<a data-fid="${escapeHtml(f.id)}"><span class="swatch ${safeStatus(f.status)}"></span>${escapeHtml(f.id)}</a>`).join("")}</div>`
+      : `<div style="font-size:12px;color:var(--muted);">No file-level diffs in this package.</div>`);
+  panel.querySelectorAll(".filelist a").forEach(a => {
+    a.addEventListener("click", () => {
+      const fid = a.dataset.fid;
+      const fileNode = bundle.subtrees[sub].file.nodes.find(n => n.id === fid);
+      if (fileNode) {
+        showFileDiff({ ...fileNode, _subtree: sub }, bundle.subtrees[sub].file, pkgNode.id);
+      }
+    });
+  });
+  panel.classList.add("show");
+  attachReviewToPanel(panel, pkgNode, { kind: "node-package", subtree: sub, id: pkgNode.id });
+}
+
+// Route edge click — show the route signature plus the two files it ties
+// together (each opens its diff/source on click).
+function showRoutePanel(edge) {
+  const panel = document.getElementById("sidepanel");
+  const status = safeStatus(edge._status || "unchanged");
+  const method = edge._method || "";
+  const path = edge._path || "";
+  const server = edge._server_file;
+  const client = edge._client_file;
+  const clientSub = edge._client_subtree;
+  panel.innerHTML = `
+    <span class="close" onclick="document.getElementById('sidepanel').classList.remove('show')">×</span>
+    <h2 style="font-family:ui-monospace,monospace;">${escapeHtml(method)} ${escapeHtml(path)}</h2>
+    <div class="row"><span>status</span><span><span class="swatch ${status}"></span> ${status}</span></div>
+    <div class="row"><span>handler</span><span style="word-break:break-all">${escapeHtml(server)}</span></div>
+    <div class="row"><span>client</span><span style="word-break:break-all">${escapeHtml(client)}</span></div>
+    <div class="filelist" style="margin-top:8px;">
+      <a data-side="server"><span class="swatch unchanged"></span>open handler: ${escapeHtml(server)}</a>
+      <a data-side="client"><span class="swatch unchanged"></span>open client: ${escapeHtml(client)}</a>
+    </div>
+  `;
+  panel.querySelectorAll(".filelist a").forEach(a => {
+    a.addEventListener("click", () => {
+      const side = a.dataset.side;
+      const subtree = side === "server" ? "server" : clientSub;
+      const repoPath = side === "server" ? server : client;
+      const fid = repoToFid(repoPath, subtree);
+      const fileNode = bundle.subtrees[subtree].file.nodes.find(n => n.id === fid);
+      if (!fileNode) return;
+      // Switch granularity to file if we're in package view, so the diff
+      // applies to the actual file the user wants to inspect.
+      if (state.granularity !== "file") {
+        state.granularity = "file";
+        document.getElementById("granularity").value = "file";
+        render({ fit: true });
+      }
+      showFileDiff({ ...fileNode, _subtree: subtree }, bundle.subtrees[subtree].file, null);
+    });
+  });
+  panel.classList.add("show");
+}
+
+function showNodePanel(nodeId, ds) {
+  const node = ds.nodes.find(n => n.id === nodeId);
+  if (!node) return;
+
+  // Collapsed-group mega-node: open a dedicated panel summarising what's
+  // inside, with one-click expand so the user can drill in.
+  if (node._isMega || nodeId.startsWith("__group::")) {
+    showMegaPanel(node);
+    return;
+  }
+
+  // Flow view: every node is a real file (prefixed `<sub>::fid`) so route it
+  // through the same file-diff panel as the regular file granularity.
+  if (state.granularity === "flow" && node._subtree && node._file_fid) {
+    const sub = node._subtree;
+    const fileNode = bundle.subtrees[sub].file.nodes.find(n2 => n2.id === node._file_fid);
+    if (fileNode) {
+      showFileDiff({ ...fileNode, _subtree: sub }, bundle.subtrees[sub].file, null);
+    }
+    return;
+  }
+
+  if (state.granularity === "file") {
+    showFileDiff(node, ds, null);
+  } else {
+    showPackagePanel(node, ds);
+  }
+}
+
+function showMegaPanel(node) {
+  const panel = document.getElementById("sidepanel");
+  const parts = node.id.split("::");
+  // __group::<sub>::<group>
+  const sub = parts[1] || "";
+  const groupName = parts.slice(2).join("::");
+  const key = `${sub}|${groupName}`;
+  const status = safeStatus(node._status || "unchanged");
+  const changed = (node.changed_files || []).slice(0, 200);
+  const more = (node.changed_files || []).length - changed.length;
+  const swatch = `<span class="swatch ${status}"></span>`;
+  panel.innerHTML = `
+    <span class="close" onclick="document.getElementById('sidepanel').classList.remove('show')">×</span>
+    <h2>🧱 ${escapeHtml(groupName)} <span style="color:var(--muted);font-weight:normal;">· ${escapeHtml(sub)}</span></h2>
+    <div class="row"><span>files in group</span><span>${node._megaCount}</span></div>
+    <div class="row"><span>aggregate status</span><span>${swatch} ${status}</span></div>
+    <div class="row"><span>changed</span><span>${node.changed_files ? node.changed_files.length : 0}</span></div>
+    <div style="margin-top:10px;">
+      <span class="back" id="mega-expand">← expand this group</span>
+    </div>
+    ${changed.length ? `<div class="filelist">${changed.map(f =>
+        `<a data-fid="${escapeHtml(f.id)}"><span class="swatch ${safeStatus(f.status)}"></span>${escapeHtml(f.id)}</a>`
+      ).join("")}${more > 0 ? `<div style="color:var(--muted);font-size:11px;padding:4px 6px;">…${more} more</div>` : ""}</div>` : ""}
+  `;
+  panel.classList.add("show");
+  const expand = document.getElementById("mega-expand");
+  if (expand) expand.addEventListener("click", () => {
+    state.collapsedGroups.delete(key);
+    syncGroupsChip();
+    if (document.getElementById("groups-popover").classList.contains("show")) {
+      renderGroupsPopover();
+    }
+    panel.classList.remove("show");
+    render();
+  });
+  panel.querySelectorAll(".filelist a").forEach(a => {
+    a.addEventListener("click", () => {
+      const fid = a.dataset.fid;
+      const subBundle = bundle.subtrees[sub];
+      if (!subBundle) return;
+      // The fid stored in changed_files is an *active* id (may include
+      // `<sub>::` prefix in merged mode) — strip back to the raw bundle id.
+      const raw = fid.startsWith(`${sub}::`) ? fid.slice(sub.length + 2) : fid;
+      const fileNode = subBundle.file.nodes.find(n2 => n2.id === raw);
+      if (fileNode) showFileDiff({ ...fileNode, _subtree: sub }, subBundle.file, null);
+    });
+  });
+  attachReviewToPanel(panel, node, { kind: "node-group", subtree: sub, id: groupName });
+}
+
+// Side panel for a route synthetic node in the flow view. Shows the route
+// signature plus the server handler file (clickable for its diff).
+function showFlowRoutePanel(routeNode) {
+  const panel = document.getElementById("sidepanel");
+  const method = routeNode._method || "";
+  const path = routeNode._path || "";
+  const server = routeNode._server_file || "";
+  const status = safeStatus(routeNode.status || "unchanged");
+  panel.innerHTML = `
+    <span class="close" onclick="document.getElementById('sidepanel').classList.remove('show')">×</span>
+    <h2 style="font-family:ui-monospace,monospace;">${escapeHtml(method)} ${escapeHtml(path)}</h2>
+    <div class="row"><span>status</span><span><span class="swatch ${status}"></span> ${status}</span></div>
+    <div class="row"><span>handler</span><span style="word-break:break-all">${escapeHtml(server)}</span></div>
+    <div class="filelist" style="margin-top:8px;">
+      <a data-side="server"><span class="swatch unchanged"></span>open handler: ${escapeHtml(server)}</a>
+    </div>
+  `;
+  panel.querySelector(".filelist a").addEventListener("click", () => {
+    const fid = server.replace(/^server\//, "");
+    const fileNode = bundle.subtrees["server"].file.nodes.find(n => n.id === fid);
+    if (!fileNode) return;
+    showFileDiff({ ...fileNode, _subtree: "server" }, bundle.subtrees["server"].file, null);
+  });
+  panel.classList.add("show");
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  document.getElementById("subtree").addEventListener("change", e => {
+    state.subtree = e.target.value; render({ fit: true });
+  });
+  document.getElementById("granularity").addEventListener("change", e => {
+    state.granularity = e.target.value; render({ fit: true });
+  });
+  document.getElementById("search").addEventListener("input", e => {
+    state.search = e.target.value; render();
+  });
+  document.querySelectorAll("#filters .chip").forEach(chip => {
+    chip.addEventListener("click", () => {
+      const s = chip.dataset.status;
+      if (state.active.has(s)) { state.active.delete(s); chip.classList.remove("active"); }
+      else                     { state.active.add(s);    chip.classList.add("active"); }
+      render();
+    });
+  });
+  document.getElementById("violations-toggle").addEventListener("click", e => {
+    state.showViolations = !state.showViolations;
+    e.currentTarget.classList.toggle("active", state.showViolations);
+    render();
+  });
+  document.getElementById("tests-toggle").addEventListener("click", e => {
+    state.showTests = !state.showTests;
+    e.currentTarget.classList.toggle("active", state.showTests);
+    render();
+  });
+  document.getElementById("dirty-toggle").addEventListener("click", e => {
+    state.showDirty = !state.showDirty;
+    e.currentTarget.classList.toggle("active", state.showDirty);
+    render();
+  });
+  document.getElementById("flow-toggle").addEventListener("click", e => {
+    state.animateFlow = !state.animateFlow;
+    e.currentTarget.classList.toggle("active", state.animateFlow);
+    if (state.animateFlow) startFlowTick();
+    else if (network) network.redraw();
+  });
+  document.getElementById("heatmap-toggle").addEventListener("click", e => {
+    state.heatmap = !state.heatmap;
+    e.currentTarget.classList.toggle("active", state.heatmap);
+    render();
+  });
+  document.getElementById("groups-toggle").addEventListener("click", e => {
+    e.stopPropagation();
+    toggleGroupsPopover();
+  });
+  // Close the popover on outside click. The popover and the chip stop
+  // propagation, so clicks inside either don't bubble here.
+  document.addEventListener("click", e => {
+    const pop = document.getElementById("groups-popover");
+    if (!pop || !pop.classList.contains("show")) return;
+    if (pop.contains(e.target)) return;
+    closeGroupsPopover();
+  });
+  document.getElementById("groups-popover").addEventListener("click", e => e.stopPropagation());
+  // Delegated click handler for the panel's focus toggle — the panel is
+  // re-rendered on every click so per-instance listeners would leak.
+  document.addEventListener("click", e => {
+    const el = e.target.closest && e.target.closest(".focus-toggle");
+    if (el && el.dataset && el.dataset.id) {
+      toggleFocus(el.dataset.id, el.dataset.direction || "downstream");
+    }
+  });
+  // Debug helper: spawn a robot at a node id from the browser console.
+  // Example: __testRobot() picks a random visible node.
+  window.__testRobot = (nodeId) => {
+    if (!network) { console.warn("[robot] network not ready"); return; }
+    const id = nodeId || (() => {
+      const all = network.body && network.body.data && network.body.data.nodes && network.body.data.nodes.getIds();
+      if (!all || !all.length) return null;
+      return all[Math.floor(Math.random() * all.length)];
+    })();
+    if (!id) { console.warn("[robot] no node id available"); return; }
+    console.log(`[robot] test spawn → ${id}`);
+    spawnOrTouchRobot(id);
+  };
+  // Review chip handlers — only meaningful when bundle.review is present,
+  // but the listeners are cheap and idempotent.
+  const reviewChip = document.getElementById("review-chip");
+  if (reviewChip) reviewChip.addEventListener("click", e => {
+    e.stopPropagation();
+    toggleAllCommentsPopover();
+  });
+  const bubblesToggle = document.getElementById("bubbles-toggle");
+  if (bubblesToggle) bubblesToggle.addEventListener("click", () => {
+    __bubblesEnabled = !__bubblesEnabled;
+    bubblesToggle.classList.toggle("active", __bubblesEnabled);
+    renderBubbles();
+  });
+  // Close all-comments popover on outside click.
+  document.addEventListener("click", e => {
+    const pop = document.getElementById("allcomments-popover");
+    if (!pop || !pop.classList.contains("show")) return;
+    if (pop.contains(e.target)) return;
+    if (e.target.closest("#review-chip")) return;
+    pop.classList.remove("show");
+  });
+  document.getElementById("allcomments-popover").addEventListener("click", e => e.stopPropagation());
+  load()
+    .then(() => onReviewBundleUpdated())
+    .catch(err => showError(`Error in load(): ${err && (err.stack || err.message || err)}`));
+});
+</script>
+</body>
+</html>

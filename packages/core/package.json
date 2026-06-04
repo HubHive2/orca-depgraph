@@ -1,0 +1,50 @@
+{
+  "name": "orca-core",
+  "version": "0.2.0",
+  "description": "Multi-language dependency graph builder with diff visualization",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./adapters": {
+      "types": "./dist/adapters/index.d.ts",
+      "import": "./dist/adapters/index.js",
+      "require": "./dist/adapters/index.cjs"
+    },
+    "./viewer.html": "./dist/viewer.html"
+  },
+  "bin": {
+    "orca": "./dist/cli.cjs"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "watch": "tsup --watch",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "tsup": "^8.3.0",
+    "vitest": "^2.1.4",
+    "@types/node": "^20.14.0",
+    "typescript": "^5.6.3"
+  },
+  "keywords": [
+    "dependency-graph",
+    "code-visualization",
+    "static-analysis",
+    "diff",
+    "monorepo"
+  ],
+  "license": "Apache-2.0"
+}

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "subtrees": [
+    {
+      "name": "core",
+      "language": "typescript",
+      "subpath": "packages/core/src",
+      "includeTests": true
+    },
+    {
+      "name": "extension",
+      "language": "typescript",
+      "subpath": "packages/extension/src",
+      "includeTests": true
+    }
+  ]
+}

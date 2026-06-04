@@ -1,0 +1,27 @@
+export {
+  GitHubBridge,
+  GitHubBridgeError,
+  GitHubCliMissingError,
+  GitHubAuthError,
+  GitHubRepoNotFoundError,
+  GitHubNetworkError,
+  classifyGhError,
+  extractPrUrl,
+  extractPrNumberFromUrl,
+  parseReviewComments,
+  filterNewSince,
+} from "./bridge.js";
+export type {
+  GhInvocation,
+  GhResult,
+  ProcessRunner,
+  OpenDraftPrArgs,
+  OpenDraftPrResult,
+  UpdatePrArgs,
+  UpdatePrResult,
+  GitHubBridgeOptions,
+  ReviewComment,
+  ReadReviewCommentsArgs,
+  PushReplyArgs,
+  AddLabelArgs,
+} from "./bridge.js";

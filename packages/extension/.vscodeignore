@@ -1,0 +1,17 @@
+.vscode/**
+.vscode-test/**
+src/**
+test/**
+out/**
+node_modules/**
+_deploy/**
+packages/**
+.gitignore
+.eslintrc.json
+esbuild.config.mjs
+build-vsix.mjs
+tsconfig.json
+**/*.map
+**/*.ts
+media/vis-network.min.js
+!dist/**

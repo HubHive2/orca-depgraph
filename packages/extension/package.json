@@ -1,0 +1,118 @@
+{
+  "name": "orca-vscode",
+  "displayName": "Orca",
+  "description": "Visualize and diff your repository's dependency graph",
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "publisher": "placeholder",
+  "icon": "media/icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/HubHive2/orca-depgraph.git"
+  },
+  "homepage": "https://github.com/HubHive2/orca-depgraph#readme",
+  "bugs": {
+    "url": "https://github.com/HubHive2/orca-depgraph/issues"
+  },
+  "keywords": [
+    "dependency graph",
+    "dependency visualization",
+    "monorepo",
+    "diff",
+    "code review",
+    "typescript",
+    "go",
+    "dart",
+    "python"
+  ],
+  "engines": {
+    "vscode": "^1.89.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "main": "./dist/extension.cjs",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "orca",
+          "title": "Orca",
+          "icon": "media/orca.svg"
+        }
+      ]
+    },
+    "views": {
+      "orca": [
+        {
+          "id": "orca.launcher",
+          "name": "Dependency graph",
+          "type": "webview"
+        }
+      ]
+    },
+    "commands": [
+      { "command": "orca.build", "title": "Build", "category": "Orca" },
+      { "command": "orca.show", "title": "Show Viewer", "category": "Orca" },
+      { "command": "orca.buildAndShow", "title": "Build & Show", "category": "Orca" },
+      { "command": "orca.toggleLive", "title": "Toggle Live Mode", "category": "Orca" },
+      { "command": "orca.init", "title": "Generate Config…", "category": "Orca" },
+      { "command": "orca.rebuild", "title": "Rebuild", "category": "Orca", "icon": "$(refresh)" }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "orca.rebuild",
+          "when": "view == orca.launcher",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Orca",
+      "properties": {
+        "orca.configPath": {
+          "type": "string",
+          "default": ".orca/depgraph/config.json",
+          "description": "Path to the dep-graph config file relative to the workspace root."
+        },
+        "orca.baseRef": {
+          "type": "string",
+          "default": "main",
+          "description": "Git ref to diff against."
+        },
+        "orca.headRef": {
+          "type": "string",
+          "default": "WORKDIR",
+          "description": "Git ref to use as head, or WORKDIR for the working tree."
+        },
+        "orca.live.debounceMs": {
+          "type": "number",
+          "default": 500,
+          "description": "Debounce window (ms) for live mode rebuilds."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.config.mjs",
+    "watch": "node esbuild.config.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --config test/vitest.config.ts",
+    "package": "node ./build-vsix.mjs",
+    "vscode:prepublish": "pnpm build"
+  },
+  "dependencies": {
+    "orca-core": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "@types/vscode": "^1.89.0",
+    "@vscode/test-electron": "^2.4.1",
+    "@vscode/vsce": "^3.2.1",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.6.3",
+    "vitest": "^2.1.4"
+  }
+}

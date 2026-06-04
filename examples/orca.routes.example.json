@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "subtrees": [
+    { "name": "server", "language": "go", "subpath": "server" },
+    { "name": "website", "language": "typescript", "subpath": "website" },
+    { "name": "mobile", "language": "dart", "subpath": "mobile/lib" }
+  ],
+
+  "//routes": [
+    "Config-driven cross-subtree HTTP route extractor. This example reproduces",
+    "the route graph that was previously hardcoded for a Go (Fiber) server with",
+    "TypeScript and Dart (Dio) clients. Delete the `routes` block entirely to",
+    "produce a bundle with no route_edges / flow data.",
+    "",
+    "Server pipeline (3 stages):",
+    "  setup.go:        app.Mount(\"/prefix\", route_setup.XRoutesSetup(...))",
+    "  route_setup/*:   func XRoutesSetup(...) { ... routes.YType{} ... }",
+    "  routes/*_routes: func (r *YType) GetRoutes() { router.Get(\"/sub\", h) }",
+    "",
+    "  mountPattern    captures (prefix, ref=funcName) from setup.go",
+    "  dispatch        maps ref=funcName -> key=YType",
+    "  routeKeyPattern captures key=YType from the route file's receiver",
+    "  routePattern    captures (method, sub-path) from router.<Method>(\"...\")"
+  ],
+
+  "routes": {
+    "server": {
+      "subtree": "server",
+      "scanPrefix": "api",
+      "routeFilePattern": "/api/routes/[^/]+_routes\\.go$",
+      "routePattern": "\\w+\\.(?<method>Get|Post|Put|Patch|Delete)\\s*\\(\\s*\"(?<path>[^\"]+)\"",
+      "mounts": {
+        "mountFilePattern": "/api/setup\\.go$",
+        "mountPattern": "app\\.Mount\\s*\\(\\s*\"(?<prefix>[^\"]+)\"\\s*,\\s*route_setup\\.(?<ref>\\w+)\\s*\\(",
+        "dispatch": {
+          "filePattern": "/api/setup/route_setup/[^/]+\\.go$",
+          "pattern": "func\\s+(?<ref>\\w+)\\s*\\([\\s\\S]*?routes\\.(?<key>\\w+)\\s*\\{"
+        },
+        "routeKeyPattern": "func\\s+\\(\\s*\\w+\\s+\\*(?<key>\\w+)\\s*\\)\\s+\\w+\\s*\\("
+      }
+    },
+    "clients": [
+      {
+        "subtree": "website",
+        "filePattern": "\\.api(?:-service)?\\.ts$",
+        "callPattern": "httpClient\\.(?<method>get|post|put|patch|delete)\\s*(?:<[^>]+>)?\\s*\\(\\s*[`'\"](?<path>[^`'\"]+)"
+      },
+      {
+        "subtree": "mobile",
+        "filePattern": "api[^/]*\\.service\\.dart$",
+        "callPattern": "\\b_?dio\\.(?<method>get|post|put|patch|delete)\\s*(?:<[^>]+>)?\\s*\\(\\s*['\"](?<path>[^'\"]+)"
+      }
+    ]
+  }
+}
